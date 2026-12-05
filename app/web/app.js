@@ -72,6 +72,13 @@ function size(n) {
   while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
   return (i === 0 ? n.toFixed(0) : n.toFixed(n >= 100 ? 0 : 1)) + ' ' + u[i];
 }
+// 概览「已下载」卡专用：短单位（M / G / T），不足 1 GB 用 M，都保留一位小数
+function sizeOne(n) {
+  n = Number(n) || 0;
+  const gb = n / 1073741824;
+  if (gb >= 1024) return (gb / 1024).toFixed(1) + ' T';
+  return gb >= 1 ? gb.toFixed(1) + ' G' : (n / 1048576).toFixed(1) + ' M';
+}
 function fmtTime(ts, withSec = false) {
   if (!ts) return '—';
   const d = new Date(ts * 1000), now = new Date();
@@ -333,18 +340,20 @@ function renderOverview() {
   const updTop = updEl ? updEl.scrollTop : 0;
   const logTop = logEl ? logEl.scrollTop : 0;
   const disk = d.stats.disk || {};
-  const usedPct = disk.total ? Math.min(100, (disk.used / disk.total) * 100) : 0;
   $('#statGrid').innerHTML = `
     <div class="stat stat-link" data-go="projects" title="进入项目库"><div class="k">跟踪项目</div><div class="v">${d.stats.projects}<small>/ ${d.stats.enabled} 启用</small></div>
       <div class="s">定时轮询 · 关键字过滤${d.stats.monitor ? ' · ' + d.stats.monitor + ' 个仅推送' : ''}${d.stats.once ? ' · 另有 ' + d.stats.once + ' 个一次性' : ''}</div></div>
     <div class="stat check-stat" id="btnCheckAllCard" title="立即检查全部项目"><div class="k">全部检查</div>
       <div class="c"><svg viewBox="0 0 24 24"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/></svg></div>
       <div class="s">立即检查全部项目</div></div>
-    <div class="stat stat-link" data-go="files" title="进入文件库"><div class="k">已下载文件</div><div class="v">${d.stats.assets}<small>个</small></div>
-      <div class="s">来自 ${d.stats.releases} 个版本记录</div></div>
-    <div class="stat"><div class="k">占用空间</div><div class="v">${size(d.stats.bytes)}</div>
-      <div class="s">${disk.total ? '磁盘剩余 ' + size(disk.free) : '数据目录'}</div>
-      <div class="bar"><i style="width:${disk.total ? usedPct.toFixed(1) : 0}%"></i></div></div>
+    <div class="stat stat-link" data-go="files" title="进入文件库">
+      <div class="k">已下载</div>
+      <div class="v has-split">
+        <span>项目<b>${d.stats.projects_with_assets || 0}</b></span>
+        <span>版本<b>${d.stats.releases_with_assets || 0}</b></span>
+        <span>文件<b>${d.stats.assets}</b></span>
+      </div>
+      <div class="s">占 ${sizeOne(d.stats.bytes)} · 剩 ${disk.total ? sizeOne(disk.free) : '—'}</div></div>
     <div class="stat stat-link" data-go="setPoll" title="设置检查间隔"><div class="k">下次检查</div><div class="v">${untilAt(d.scheduler.next_check)}</div>
       <div class="s">自动轮询已启用项目</div></div>
     <div class="stat stat-link" data-go="setClean" title="设置清理间隔"><div class="k">下次清理</div><div class="v">${untilAt(d.scheduler.next_cleanup)}</div>

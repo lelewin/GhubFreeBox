@@ -42,7 +42,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "GhubFreeBox"
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 UA = "%s/%s" % (APP_NAME, VERSION)
 
 # 项目运行方式：track 自动下载并通知 / silent 自动下载但不通知 /
@@ -2463,6 +2463,9 @@ def state_payload(remote=False, https=False):
             "monitor": len([p for p in track if p["mode"] == "monitor"]),
             "releases": q1("SELECT COUNT(*) AS c FROM releases")["c"],
             "assets": q1("SELECT COUNT(*) AS c FROM assets WHERE status='done'")["c"],
+            # 有产物落盘的项目数 / 版本数：概览「已下载」卡用
+            "projects_with_assets": q1("SELECT COUNT(DISTINCT project_id) AS c FROM assets WHERE status='done'")["c"],
+            "releases_with_assets": q1("SELECT COUNT(DISTINCT release_id) AS c FROM assets WHERE status='done'")["c"],
             "bytes": total_bytes,
             "disk": disk,
         },

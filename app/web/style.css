@@ -212,11 +212,25 @@ html[data-theme="light"] .theme-toggle .ic-moon{color:var(--accent)}
 .stat:nth-child(4){--c:var(--c4)}
 .stat:nth-child(5){--c:var(--c5)}
 .stat::after{content:"";position:absolute;inset:0 0 auto;height:2px;background:linear-gradient(90deg,transparent,var(--c),transparent)}
-.stat .k{font-size:11.5px;color:var(--muted-2);letter-spacing:.5px;text-transform:uppercase;display:flex;align-items:center;gap:6px}
+.stat .k{font-size:11.5px;color:var(--muted-2);letter-spacing:.5px;text-transform:uppercase;display:flex;align-items:center;gap:4px;margin-left:-10px}
 .stat .k::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--c);flex:none}
 .stat .v{font-size:26px;font-weight:600;margin-top:8px;letter-spacing:-.4px;font-variant-numeric:tabular-nums}
 .stat .v small{font-size:12px;color:var(--muted);font-weight:400;margin-left:3px}
 .stat .s{font-size:11.5px;color:var(--muted-2);margin-top:6px}
+/* 统计卡统一成「标题 / 数值 / 灰字 / 进度条」四段：数值区锁死高度，各卡最下方那行灰字才能对齐同一水平线 */
+.stat{display:flex;flex-direction:column}
+/* 必须是固定 height：数值行里有小字（/7 启用）或 23px 数字时，行内基线对齐会把行盒撑高 2px，灰字就被推低 */
+.stat .v{height:32px;line-height:32px}
+/* 「已下载」卡：项目 / 版本 / 文件 —— 标签小、数字大，整体靠左收紧 */
+.stat .v.has-split{display:flex;align-items:baseline;justify-content:flex-start;gap:10px;font-weight:400;letter-spacing:0;line-height:32px}
+.stat .v.has-split span{color:var(--muted-2);font-size:11px;white-space:nowrap}
+.stat .v.has-split b{margin-left:3px;font-size:23px;font-weight:600;color:var(--text);letter-spacing:-.3px;font-variant-numeric:tabular-nums}
+/* 手机上两列会挤，三个数再收一档，别把卡片撑破 */
+@media (max-width:480px){
+  .stat .v.has-split{gap:7px}
+  .stat .v.has-split span{font-size:10px}
+  .stat .v.has-split b{font-size:19px}
+}
 .stat-link{cursor:pointer;transition:border-color .16s,transform .16s}
 .stat-link:hover{border-color:var(--c,var(--accent));transform:translateY(-1px)}
 .field-flash{border-radius:10px;animation:fieldFlash 1.8s ease}
@@ -224,9 +238,6 @@ html[data-theme="light"] .theme-toggle .ic-moon{color:var(--accent)}
   0%,100%{background:transparent;box-shadow:none}
   20%,60%{background:var(--accent-soft);box-shadow:0 0 0 6px var(--accent-soft)}
 }
-.bar{height:4px;border-radius:4px;background:var(--raise);margin-top:12px;overflow:hidden}
-.bar > i{display:block;height:100%;background:linear-gradient(90deg,var(--c1),var(--c2))}
-
 .two-col{display:grid;grid-template-columns:1.15fr 1fr;gap:14px}
 .panel{border:1px solid var(--line);border-radius:var(--radius);background:var(--panel);box-shadow:var(--shadow);overflow:hidden}
 .panel-head{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--line-soft)}
@@ -765,8 +776,8 @@ html[data-theme="light"] .lw-btn{color:#b45309;border-color:rgba(180,83,9,.5)}
 }
 .dd-dir svg{width:15px;height:15px;fill:var(--muted-2)}
 .dd-dir:hover{border-color:var(--accent-line)}
-/* 1fr 轨道会被长内容撑破导致横向溢出，统一锁成 minmax(0,1fr)；卡片数 6，桌面一行放满 */
-.stat-grid{grid-template-columns:repeat(6,minmax(0,1fr))}
+/* 1fr 轨道会被长内容撑破导致横向溢出，统一锁成 minmax(0,1fr)；卡片数 5，桌面一行放满 */
+.stat-grid{grid-template-columns:repeat(5,minmax(0,1fr))}
 .stat .v,.stat .s{overflow-wrap:anywhere}
 @media (max-width:1080px){
   .stat-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -778,7 +789,7 @@ html[data-theme="light"] .lw-btn{color:#b45309;border-color:rgba(180,83,9,.5)}
 /* ============ 「全部检查」统计卡（与普通统计卡同尺寸，内容居中） ============ */
 .stat.check-stat{cursor:pointer;display:flex;flex-direction:column;transition:border-color .16s,transform .16s}
 .stat.check-stat:hover{border-color:var(--accent);transform:translateY(-1px)}
-.stat.check-stat .c{flex:1;display:flex;align-items:center;justify-content:center}
+.stat.check-stat .c{flex:none;height:32px;margin-top:8px;display:flex;align-items:center;justify-content:center}
 .stat.check-stat .c svg{width:24px;height:24px;fill:var(--accent);transform:translateX(-8px)}
 .stat:nth-child(6){--c:var(--accent)}
 
