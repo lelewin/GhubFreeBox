@@ -1,0 +1,6 @@
+#!/bin/bash
+# 应用设置后置：重启服务让改动生效
+set -uo pipefail
+DIR="$(cd "$(dirname "$0")" && pwd)"
+"${DIR}/main" restart >/dev/null 2>&1
+exit 0

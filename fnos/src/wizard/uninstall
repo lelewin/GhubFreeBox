@@ -1,0 +1,33 @@
+[
+  {
+    "stepTitle": "保留或删除套件设置。",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "仅卸载，保留现有文件以备将来重新安装。数据库（app.db）、已下载的安装包与设置都会保留；选择清除则全部删除，不可恢复。"
+      },
+      {
+        "type": "radio",
+        "field": "wizard_keep_data",
+        "label": "数据处理方式",
+        "initValue": "keep",
+        "options": [
+          {
+            "label": "保留现有文件",
+            "value": "keep"
+          },
+          {
+            "label": "清除所有套件数据文件（不可恢复）！！！",
+            "value": "purge"
+          }
+        ],
+        "rules": [
+          {
+            "required": true,
+            "message": "请选择数据处理方式"
+          }
+        ]
+      }
+    ]
+  }
+]

@@ -1,0 +1,6 @@
+data
+.git
+*.fpk
+__pycache__
+*.pyc
+README.md

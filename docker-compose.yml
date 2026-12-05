@@ -1,0 +1,35 @@
+# GhubFreeBox
+# 直接拉镜像：docker compose up -d
+# 想自己构建：docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+services:
+  ghubfreebox:
+    image: lelewin6/ghubfreebox:latest
+    restart: unless-stopped
+    ports:
+      # 宿主机端口:容器内端口（容器内固定 28899，不用改）
+      - "${APP_PORT:-28899}:28899"
+    volumes:
+      # 数据库与配置（几 MB，建议系统盘）
+      - "${APP_CONFIG:-./config}:/config"
+      # 下载的 apk（大容量盘）。指向你自己的目录本身，别再多套一层 downloads
+      # 例：- "/mnt/disk/apk:/downloads"  → apk 就落在 /mnt/disk/apk/xxx.apk
+      - "${APP_DOWNLOADS:-./downloads}:/downloads"
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      # 与上面两个挂载点一一对应，别单独改
+      - APP_DATA=/config
+      - APP_DOWNLOAD_ROOT=/downloads
+      # 自签证书 / 代理中间人场景才需要
+      # - APP_INSECURE_TLS=1
+    # 以你的 uid:gid 运行，下载下来的文件归属你自己而不是 root
+    # 你的 uid 不是 1000 时：echo "PUID=$(id -u)" >> .env && echo "PGID=$(id -g)" >> .env
+    user: "${PUID:-1000}:${PGID:-1000}"
+    # 代理跑在宿主机（如 Clash/mihomo）时，容器里的 127.0.0.1 不是宿主机：
+    # 设置里填 http://host.docker.internal:7890，或宿主机内网 IP
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:28899/api/health',timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

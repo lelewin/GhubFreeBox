@@ -1,0 +1,27 @@
+# 运行数据
+/data/
+/config/
+/downloads/
+.env
+
+# 打包产物
+*.fpk
+/dist/
+/fnos/dist/
+/fnos/.tools/
+/fnos/src/app/server/
+
+# Python
+__pycache__/
+*.pyc
+
+# 编辑器 / 系统
+.DS_Store
+.idea/
+.vscode/
+
+# 验包解包残留
+/fnos/.verify/
+
+# 开发者证书与私钥，绝不入库
+fnos/certs/

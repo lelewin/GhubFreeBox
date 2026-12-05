@@ -1,0 +1,13 @@
+{
+  ".url": {
+    "ghubfreebox.Application": {
+      "title": "GhubFreeBox",
+      "icon": "images/icon_{0}.png",
+      "type": "url",
+      "protocol": "http",
+      "port": "18899",
+      "url": "/",
+      "allUsers": true
+    }
+  }
+}

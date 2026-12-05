@@ -1,0 +1,121 @@
+#!/bin/bash
+# 卸载后置：按卸载向导（wizard/uninstall，字段 wizard_keep_data）的选择处理数据目录。
+#
+# ⚠️ 数据安全约定（改这个脚本前请先读）
+#   * 只有在**明确读到** wizard_keep_data = purge 时才删除；
+#     读不到 / 值为空 / 值不认识（包括升级流程以无参方式调用本回调）一律按「保留」处理，
+#     绝不误删 —— 升级 = 卸载旧包再装新包，也会跑一次本回调且不带向导参数。
+#   * 删除前校验路径：非空、绝对路径、确实位于 @appdata/@appconf/@apphome/@appmeta/@apptemp
+#     之类的应用专属目录下、层级足够深，绝不对空串/系统路径/浅层级路径执行 rm -rf。
+#
+# 数据目录即 TRIM_PKGVAR（实机为 /volN/@appdata/ghubfreebox）：
+#   app.db（数据库）、service.log、app.pid、update.json、下载目录等全在里面。
+# 本应用 privilege 声明 run-as root，脚本有能力删掉目录本身；删不掉时如实记日志。
+
+set -u
+
+VAR_DIR="${TRIM_PKGVAR:-}"
+ETC_DIR="${TRIM_PKGETC:-}"
+TMP_DIR="${TRIM_PKGTMP:-}"
+HOME_DIR="${TRIM_PKGHOME:-}"
+META_DIR="${TRIM_PKGMETA:-}"
+APP_NAME="${TRIM_APPNAME:-ghubfreebox}"
+# 1.0.0 之前叫 githubusfree；迁移时数据是复制过来的，旧目录还留着，
+# 「清除所有数据」得连它一起清掉才算彻底。
+LEGACY_APP_NAME="githubusfree"
+
+log() {
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - [uninstall] $*"
+    [ -n "${TRIM_TEMP_LOGFILE:-}" ] && echo "$*" >> "${TRIM_TEMP_LOGFILE}" 2>/dev/null || true
+}
+
+# 读取向导值：主路径是 field 原样名 wizard_keep_data；其余仅作跨版本差异兜底。
+# 任何一层都不以「猜不到就删」为前提，猜不到 = 保留。
+KEEP_DATA=""
+for _v in wizard_keep_data WIZARD_KEEP_DATA wizard_keepData keep_data KEEP_DATA; do
+    eval "_val=\"\${${_v}:-}\""
+    if [ -n "${_val}" ]; then
+        KEEP_DATA="${_val}"
+        break
+    fi
+done
+if [ -z "${KEEP_DATA}" ]; then
+    _envlist="$(env 2>/dev/null)"
+    while IFS='=' read -r k v; do
+        case "$(printf '%s' "$k" | tr 'A-Z' 'a-z')" in
+            *keep*data*) KEEP_DATA="$v"; break ;;
+        esac
+    done <<EOF
+${_envlist}
+EOF
+fi
+
+# 安全删除：只接受绝对路径、位于应用专属数据根（@appdata 等）下、层级足够深的目录。
+safe_purge() {
+    _d="$1" _label="$2"
+    case "${_d}" in
+        ""|/*" "*) log "  ⚠️ ${_label}：路径为空或异常，跳过"; return 0 ;;
+    esac
+    case "${_d}" in
+        /*) ;;
+        *) log "  ⚠️ ${_label}：非绝对路径，跳过（${_d}）"; return 0 ;;
+    esac
+    case "${_d}" in
+        /|/var|/usr|/etc|/root|/home|/tmp|/opt|/srv|/mnt|/bin|/sbin|/lib|/lib64|/boot|/proc|/sys|/dev|/data)
+            log "  ⚠️ ${_label}：系统级路径，跳过（${_d}）"; return 0 ;;
+    esac
+    case "${_d}" in
+        *"/@appdata"|*"/@appconf"|*"/@apphome"|*"/@appmeta"|*"/@apptemp")
+            log "  ⚠️ ${_label}：数据根目录本身，跳过（${_d}）"; return 0 ;;
+    esac
+    case "${_d}" in
+        *"/@appdata/${APP_NAME}"|*"/@appconf/${APP_NAME}"|*"/@apphome/${APP_NAME}"|*"/@appmeta/${APP_NAME}"|*"/@apptemp/${APP_NAME}") ;;
+        *"/@appdata/${LEGACY_APP_NAME}"|*"/@appconf/${LEGACY_APP_NAME}"|*"/@apphome/${LEGACY_APP_NAME}"|*"/@appmeta/${LEGACY_APP_NAME}"|*"/@apptemp/${LEGACY_APP_NAME}") ;;
+        *) log "  ⚠️ ${_label}：不在本应用专属目录下，跳过（${_d}）"; return 0 ;;
+    esac
+    if [ "$(printf '%s' "${_d}" | tr -cd '/' | wc -c)" -lt 3 ]; then
+        log "  ⚠️ ${_label}：层级过浅，跳过（${_d}）"; return 0
+    fi
+    if [ ! -d "${_d}" ]; then
+        log "  ${_label}不存在，跳过（${_d}）"
+        return 0
+    fi
+    rm -rf "${_d}" 2>/dev/null
+    if [ ! -e "${_d}" ]; then
+        log "  已删除${_label}：${_d}"
+    elif [ -z "$(ls -A "${_d}" 2>/dev/null)" ]; then
+        log "  已清空${_label}内容：${_d}"
+    else
+        log "  ⚠️ ${_label}仍有残留：${_d}"
+    fi
+}
+
+case "${KEEP_DATA}" in
+    purge|Purge|PURGE)
+        log "用户选择『清除所有套件数据文件』：开始删除应用数据"
+        safe_purge "${VAR_DIR}" "数据目录(var)"
+        safe_purge "${ETC_DIR}" "配置目录(appconf)"
+        safe_purge "${HOME_DIR}" "账号目录(apphome)"
+        safe_purge "${META_DIR}" "元数据目录(appmeta)"
+        safe_purge "${TMP_DIR}" "临时目录(apptemp)"
+        # 应用日志归 root 所有，顺手清掉
+        rm -f /var/log/apps/${APP_NAME}.log* 2>/dev/null && log "  已清除 /var/log/apps/${APP_NAME}.log*"
+        # 1.0.0 改包名前的旧目录（迁移时是复制过来的，旧目录一直留着）。
+        # 旧版还装着的时候绝不碰它，那是另一个应用正在用的数据。
+        if [ -d "/var/apps/${LEGACY_APP_NAME}" ]; then
+            log "旧版 ${LEGACY_APP_NAME} 仍处于安装状态，保留其数据目录不动"
+        else
+            for _root in /vol*/@appdata /vol*/@appconf /vol*/@apphome /vol*/@appmeta /vol*/@apptemp; do
+                [ -d "${_root}/${LEGACY_APP_NAME}" ] || continue
+                safe_purge "${_root}/${LEGACY_APP_NAME}" "旧版目录(${_root})"
+            done
+            rm -f /var/log/apps/${LEGACY_APP_NAME}.log* 2>/dev/null && log "  已清除 /var/log/apps/${LEGACY_APP_NAME}.log*"
+        fi
+        log "『清除数据』完成"
+        ;;
+    *)
+        log "保留数据（向导值=[${KEEP_DATA:-未读到}]，未明确选择清除一律保留）：${VAR_DIR:-未知} 原样保留，重装后可继续使用"
+        ;;
+esac
+
+exit 0

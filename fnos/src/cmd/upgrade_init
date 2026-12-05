@@ -1,0 +1,5 @@
+#!/bin/bash
+set -uo pipefail
+DIR="$(cd "$(dirname "$0")" && pwd)"
+"${DIR}/main" stop >/dev/null 2>&1
+exit 0

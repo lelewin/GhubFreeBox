@@ -1,0 +1,8 @@
+#!/bin/bash
+# 安装前置：确认运行时依赖
+set -uo pipefail
+for cand in /var/apps/python312/target/bin/python3 /vol3/@appcenter/python312/bin/python3 /usr/bin/python3; do
+    [ -x "${cand}" ] && exit 0
+done
+echo "未找到 Python 运行时，请先在应用中心安装 Python 3.12。" >&2
+exit 1

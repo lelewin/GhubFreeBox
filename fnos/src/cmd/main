@@ -1,0 +1,201 @@
+#!/bin/bash
+# GhubFreeBox 启动脚本：start / stop / status / restart
+set -uo pipefail
+
+APP_NAME="${TRIM_APPNAME:-ghubfreebox}"
+APP_DIR="${TRIM_APPDEST:-/var/apps/${APP_NAME}/target}"
+DATA_DIR="${TRIM_PKGVAR:-/var/apps/${APP_NAME}/var}"
+PORT="${TRIM_SERVICE_PORT:-28899}"
+# 安装向导里用户指定的端口（${PKG_ETC}/ports.conf 为单一事实源）优先；
+# 平台注入的 TRIM_SERVICE_PORT 可能滞后于刚改的端口。
+PKG_ETC="${TRIM_PKGETC:-/var/apps/${APP_NAME}/etc}"
+for _pc in "${PKG_ETC}/ports.conf" "${DATA_DIR}/ports.conf"; do
+    [ -r "${_pc}" ] || continue
+    _p="$(grep -E '^WEB_PORT=' "${_pc}" 2>/dev/null | tail -n1 | cut -d= -f2 | tr -d '[:space:]')"
+    case "${_p}" in
+        ''|*[!0-9]*) ;;
+        *) PORT="${_p}" ;;
+    esac
+    break
+done
+LOG_FILE="${DATA_DIR}/service.log"
+PID_FILE="${DATA_DIR}/app.pid"
+DB_FILE="${DATA_DIR}/app.db"
+
+log_msg() { echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}"; }
+fail_msg() {
+    log_msg "$1"
+    [ -n "${TRIM_TEMP_LOGFILE:-}" ] && echo "$1" > "${TRIM_TEMP_LOGFILE}"
+}
+
+find_python() {
+    local cand
+    for cand in \
+        /var/apps/python312/target/bin/python3 \
+        /vol3/@appcenter/python312/bin/python3 \
+        /vol4/@appcenter/python312/bin/python3 \
+        /vol5/@appcenter/python312/bin/python3 ; do
+        [ -x "${cand}" ] && { echo "${cand}"; return 0; }
+    done
+    command -v python3 2>/dev/null
+}
+
+read_pid() { [ -r "${PID_FILE}" ] && head -n 1 "${PID_FILE}" | tr -d '[:space:]'; }
+
+alive() {
+    local pid="$(read_pid)"
+    [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null
+}
+
+health_ok() {
+    local py="$1"
+    "${py}" - "$PORT" <<'EOF' >/dev/null 2>&1
+import sys, urllib.request
+port = sys.argv[1]
+with urllib.request.urlopen("http://127.0.0.1:%s/api/health" % port, timeout=3) as r:
+    sys.exit(0 if r.status == 200 else 1)
+EOF
+}
+
+start() {
+    mkdir -p "${DATA_DIR}" || { fail_msg "数据目录不可写：${DATA_DIR}"; return 1; }
+    if alive; then
+        log_msg "already running (pid $(read_pid))"
+        return 0
+    fi
+    rm -f "${PID_FILE}"
+
+    local PY
+    PY="$(find_python)"
+    if [ -z "${PY}" ] || [ ! -x "${PY}" ]; then
+        fail_msg "未找到 Python 运行时。请在应用中心安装 Python 3.12 后重试。"
+        return 1
+    fi
+
+    local MAIN="${APP_DIR}/server/main.py"
+    [ -f "${MAIN}" ] || MAIN="/var/apps/${APP_NAME}/target/server/main.py"
+    if [ ! -f "${MAIN}" ]; then
+        fail_msg "程序文件缺失：${MAIN}"
+        return 1
+    fi
+
+    # 可选覆盖：${DATA_DIR}/app.env 里写 GUF_DOWNLOAD_ROOT=/vol1/1000/xxx
+    [ -f "${DATA_DIR}/app.env" ] && . "${DATA_DIR}/app.env"
+
+    # 下载根：app.env 的 GUF_DOWNLOAD_ROOT > 安装向导里选的目录 > 数据目录
+    local DL="${GUF_DOWNLOAD_ROOT:-}"
+    local DL_CUSTOM=0
+    if [ -z "${DL}" ] && [ -s "${DATA_DIR}/download_dir" ]; then
+        DL="$(head -n 1 "${DATA_DIR}/download_dir" | tr -d '\r' | sed 's/[[:space:]]*$//')"
+    fi
+    if [ -n "${DL}" ]; then
+        DL_CUSTOM=1
+    else
+        DL="${DATA_DIR}/downloads"
+    fi
+    mkdir -p "${DL}" 2>/dev/null
+
+    # 运行身份：GUF_RUN_AS > 下载目录属主 > 包用户。
+    # 用户目录（/vol1/1000/xxx）父级常是 700，只有属主能进，所以自定义目录时
+    # 直接以该目录属主的身份跑服务，不需要改任何权限。
+    local RUID="" RGID="" RUN_LABEL=""
+    if [ "$(id -u)" = "0" ]; then
+        if [ -n "${GUF_RUN_AS:-}" ] && id -u "${GUF_RUN_AS}" >/dev/null 2>&1; then
+            RUID="$(id -u "${GUF_RUN_AS}")"
+            RGID="$(id -g "${GUF_RUN_AS}")"
+            RUN_LABEL="${GUF_RUN_AS}"
+        elif [ "${DL_CUSTOM}" = "1" ] && [ -d "${DL}" ]; then
+            RUID="$(stat -c %u "${DL}" 2>/dev/null)"
+            RGID="$(stat -c %g "${DL}" 2>/dev/null)"
+            RUN_LABEL="uid ${RUID}"
+            if [ -z "${RUID}" ] || [ "${RUID}" = "0" ]; then
+                RUID=""; RGID=""; RUN_LABEL=""
+            fi
+        fi
+        if [ -z "${RUID}" ] && id -u "${APP_NAME}" >/dev/null 2>&1; then
+            RUID="$(id -u "${APP_NAME}")"
+            RGID="$(id -g "${APP_NAME}")"
+            RUN_LABEL="${APP_NAME}"
+        fi
+    fi
+
+    # config/privilege 里 run-as=root（应用中心执行 cmd/ 脚本需要 root，否则
+    # 从 /tmp/.manual-install-*（0700 root）里 fork 会 EACCES）；
+    # 真正的服务进程在这里降权，避免长期以 root 运行。
+    local CMD=()
+    if [ -n "${RUID}" ] && command -v setpriv >/dev/null 2>&1; then
+        if ! setpriv --reuid "${RUID}" --regid "${RGID}" --init-groups -- \
+                sh -c 'test -w "$1"' _ "${DL}" 2>/dev/null; then
+            log_msg "下载目录 ${DL} 对 ${RUN_LABEL} 不可写，回退到 ${DATA_DIR}/downloads"
+            DL="${DATA_DIR}/downloads"
+            DL_CUSTOM=0
+            mkdir -p "${DL}"
+            if id -u "${APP_NAME}" >/dev/null 2>&1; then
+                RUID="$(id -u "${APP_NAME}")"
+                RGID="$(id -g "${APP_NAME}")"
+                RUN_LABEL="${APP_NAME}"
+            fi
+        fi
+        chown "${RUID}:${RGID}" "${DATA_DIR}" 2>/dev/null
+        local f
+        for f in "${DB_FILE}" "${DB_FILE}-wal" "${DB_FILE}-shm" "${LOG_FILE}" "${DATA_DIR}/download_dir"; do
+            [ -e "${f}" ] && chown "${RUID}:${RGID}" "${f}" 2>/dev/null
+        done
+        # 默认下载根在数据目录里，一并交给运行用户（文件多时这里最耗时，只在非自定义时做）
+        if [ "${DL_CUSTOM}" = "0" ]; then
+            chown -R "${RUID}:${RGID}" "${DL}" 2>/dev/null
+        fi
+        CMD=(setpriv --reuid "${RUID}" --regid "${RGID}" --init-groups --)
+        log_msg "privilege: root -> ${RUN_LABEL} (${RUID}:${RGID})"
+    else
+        log_msg "privilege: stay root (setpriv missing or no run user)"
+    fi
+    CMD+=("${PY}" "${MAIN}" --port "${PORT}" --data "${DATA_DIR}")
+
+    log_msg "starting: python=${PY} port=${PORT} data=${DATA_DIR} downloads=${DL}"
+    cd "$(dirname "${MAIN}")" || return 1
+    APP_DATA="${DATA_DIR}" \
+    APP_DOWNLOAD_ROOT="${DL}" \
+    APP_PORT="${PORT}" \
+    TZ="${TZ:-Asia/Shanghai}" \
+        nohup "${CMD[@]}" >> "${LOG_FILE}" 2>&1 &
+    echo $! > "${PID_FILE}"
+
+    local i
+    for i in $(seq 1 30); do
+        if health_ok "${PY}"; then
+            log_msg "started (pid $(read_pid))"
+            return 0
+        fi
+        sleep 1
+    done
+    fail_msg "服务已启动但健康检查未通过，请查看日志 ${LOG_FILE}"
+    return 1
+}
+
+stop() {
+    local pid
+    pid="$(read_pid)"
+    if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
+        kill "${pid}" 2>/dev/null
+        local i
+        for i in 1 2 3 4 5; do
+            kill -0 "${pid}" 2>/dev/null || break
+            sleep 1
+        done
+        kill -9 "${pid}" 2>/dev/null
+    fi
+    rm -f "${PID_FILE}"
+    pkill -f "server/main.py --port ${PORT}" 2>/dev/null
+    log_msg "stopped"
+    return 0
+}
+
+case "${1:-start}" in
+    start)   start ;;
+    stop)    stop ;;
+    restart) stop; sleep 1; start ;;
+    status)  alive && exit 0 || exit 3 ;;
+    *)       echo "Usage: $0 {start|stop|restart|status}"; exit 1 ;;
+esac
+exit 0

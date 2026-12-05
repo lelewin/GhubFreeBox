@@ -1,0 +1,15 @@
+appname               = ghubfreebox
+version               = 1.0.1
+display_name          = GhubFreeBox
+desc                  = GitHub Release 追踪与产物下载：粘贴仓库地址，按关键字自动下载最新安装包，只保留最近 N 个版本，并提供支持 Range 的直链。
+platform              = all
+source                = thirdparty
+maintainer            = lelewin
+maintainer_url        = https://github.com/lelewin
+distributor           = lelewin
+distributor_url       = https://github.com/lelewin/GhubFreeBox
+service_port          = 28899
+checkport             = false
+desktop_uidir         = ui
+desktop_applaunchname = ghubfreebox.Application
+changelog             = 1.0.1：修复安装后仍显示旧版界面的问题——1.0.0 迁移旧数据时把旧版的自更新代码覆盖层（runtime/）一起搬了过来，启动时它优先于包内代码，导致装的是 1.0.1 却跑着 1.7.23 的旧程序；本版安装时按版本自动清掉陈旧覆盖层，并把 runtime 从迁移范围中移除。同时不再使用开发者证书，改出未签名包，减少安装阻碍（网页端点「未经验证 → 继续」即可）。安装向导新增说明：下载文件默认保存在 <存储空间>/@appdata/ghubfreebox/downloads，需要改到别处可在面板「设置 → 下载目录」修改。1.0.0：项目由 githubUsFree 更名为 GhubFreeBox，应用包名改为 ghubfreebox，版本号从头起算；支持 GitHub Release 追踪、按关键字自动匹配下载、按版本留存、支持 Range 的直链、项目库与归档管理、卸载向导（保留文件 / 清除全部数据）。

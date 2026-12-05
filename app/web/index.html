@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<script>
+/* 主题必须在样式生效前定下来，否则会先闪一下深色 */
+(function () {
+  var d = document.documentElement, t = '', a = '';
+  try {
+    t = localStorage.getItem('guf_theme') || '';
+    a = localStorage.getItem('guf_accent') || '';
+  } catch (e) {}
+  if (t !== 'light' && t !== 'dark') {
+    t = (window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
+  }
+  d.setAttribute('data-theme', t);
+  d.setAttribute('data-accent', ['indigo', 'teal', 'amber', 'rose'].indexOf(a) >= 0 ? a : 'indigo');
+})();
+</script>
+<script>
+/* 反向代理挂在子路径下时，相对路径要靠 <base> 才对 */
+(function () {
+  var p = location.pathname.replace(/\/index\.html$/, '');
+  if (p.slice(-1) !== '/') p += '/';
+  document.write('<base href="' + p + '">');
+})();
+</script>
+
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GhubFreeBox · Release 追踪</title>
+<link rel="stylesheet" href="style.css?v=1.0.1">
+<link rel="icon" href="icon.png?v=1.0.1" type="image/png">
+</head>
+<body>
+<header class="mtop" id="mtop">
+  <button class="mtop-btn" id="btnDrawer" aria-label="打开导航">
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+  </button>
+  <div class="mtop-brand">GhubFreeBox</div>
+  <div class="mtop-sub" id="mtopTitle">概览</div>
+</header>
+<div class="drawer-mask hidden" id="drawerMask"></div>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <img class="brand-logo" src="icon.png?v=1.0.1" alt="GhubFreeBox">
+      <div class="brand-txt">
+        <div class="brand-name">GhubFreeBox</div>
+        <div class="brand-sub">Release 追踪中继</div>
+      </div>
+      <span class="brand-ver" id="verText">v1.0.1</span>
+    </div>
+
+    <nav class="nav" id="nav">
+      <button class="nav-item active" data-view="overview">
+        <svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/></svg>
+        <span>概览</span>
+      </button>
+      <button class="nav-item" data-view="projects">
+        <svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="6" rx="1.6"/><rect x="3.5" y="14" width="17" height="6" rx="1.6"/><path d="M7 7h.01M7 17h5"/></svg>
+        <span>项目库</span><em id="navProjectCount">0</em>
+      </button>
+      <button class="nav-item" data-view="files">
+        <svg class="line-ic" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 012-2h4l2 2.5h7a2 2 0 012 2v8a2 2 0 01-2 2h-13a2 2 0 01-2-2v-10.5z"/></svg>
+        <span>文件库</span><em id="navFileCount">0</em>
+      </button>
+      <button class="nav-item" data-view="logs">
+        <svg viewBox="0 0 24 24"><rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M8 8.5h8M8 12.5h8M8 16.5h5"/></svg>
+        <span>运行日志</span>
+      </button>
+      <button class="nav-item" data-view="settings">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06A1.65 1.65 0 004.6 15a1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06A1.65 1.65 0 009 4.6a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06A1.65 1.65 0 0019.4 9c.14.36.4.67.74.9.31.2.67.31 1.03.32H21a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
+        <span>设置</span>
+      </button>
+      <button class="nav-item" data-view="about">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.2M12 7.8h.01"/></svg>
+        <span>关于</span>
+      </button>
+    </nav>
+
+    <div class="side-foot">
+      <div class="pulse-card">
+        <div class="pulse-row"><span class="dot" id="schedDot"></span><span id="schedText">调度器运行中</span></div>
+        <div class="pulse-sub" id="nextPollText">下次轮询 —</div>
+        <div class="pulse-sub" id="nextCleanText">下次清理 —</div>
+      </div>
+      <div class="theme-bar">
+        <button class="theme-toggle" id="btnTheme" title="切换深色 / 浅色">
+          <svg class="ic-sun" viewBox="0 0 24 24"><path d="M12 17a5 5 0 100-10 5 5 0 000 10zm0-14v2m0 18v-2M3 12H1m22 0h-2M5.6 5.6L4.2 4.2m15.6 15.6l-1.4-1.4M5.6 18.4l-1.4 1.4M18.4 5.6l1.4-1.4"/></svg>
+          <svg class="ic-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 019.5 4a8.5 8.5 0 1010.5 10.5z"/></svg>
+          <span id="themeText">深色</span>
+        </button>
+        <div class="accent-dots" id="accentDots">
+          <button data-accent="indigo" title="靛蓝"></button>
+          <button data-accent="teal" title="青绿"></button>
+          <button data-accent="amber" title="琥珀"></button>
+          <button data-accent="rose" title="玫红"></button>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <h1 id="pageTitle">概览</h1>
+        <p id="pageDesc">开源项目 Release 自动追踪 · 多版本留存</p>
+      </div>
+      <div></div>
+    </header>
+    <div class="lan-warn hidden" id="lanWarn"></div>
+
+    <section class="view" id="view-overview">
+      <div class="grab">
+        <input class="input grab-input" id="grabRepo" placeholder="粘贴 GitHub 仓库地址，如 2dust/v2rayNG" autocomplete="off" spellcheck="false">
+        <button class="btn primary" id="btnGrab">
+          <svg class="line-ic" viewBox="0 0 24 24"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 20h16"/></svg>立即拉取
+        </button>
+        <button class="btn ghost" id="btnGrabSub">
+          <svg viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>加入订阅
+        </button>
+        <button class="btn ghost" id="btnGrabMonitor">
+          <svg class="line-ic" viewBox="0 0 24 24"><path d="M18 8a6 6 0 00-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg>仅推通知
+        </button>
+      </div>
+      <p class="grab-hint">立即拉取 = 只下这一次，不排期、不清理、不推送；加入订阅 = 长期跟踪并自动下载新版本；仅推通知 = 只登记版本并发一次通知，文件不落盘</p>
+      <div class="stat-grid" id="statGrid"></div>
+      <div class="two-col">
+        <div class="panel">
+          <div class="panel-head"><h2>最近更新</h2><span class="hint" id="updateHint">最近 100 条</span></div>
+          <div class="run-list" id="updateList"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>实时日志</h2><span class="hint">最近 100 条</span></div>
+          <div class="log-box small" id="logPreview"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="view hidden" id="view-projects">
+      <div class="toolbar proj-toolbar">
+        <div class="search-wrap">
+          <svg viewBox="0 0 24 24"><path d="M10 4a6 6 0 104.47 10.03l4.25 4.25 1.42-1.42-4.25-4.25A6 6 0 0010 4zm0 2a4 4 0 110 8 4 4 0 010-8z"/></svg>
+          <input id="projectSearch" placeholder="搜索项目 / 仓库">
+        </div>
+        <div class="dd" id="ddFilter">
+          <button class="dd-btn" type="button"><span class="dd-label">已订阅</span><svg class="dd-caret" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5z"/></svg></button>
+          <div class="dd-menu hidden"></div>
+        </div>
+        <div class="dd" id="ddSort">
+          <button class="dd-btn" type="button"><span class="dd-label">发布时间</span><span class="dd-dir" id="btnSortDir" title="切换升序 / 降序"></span><svg class="dd-caret" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5z"/></svg></button>
+          <div class="dd-menu hidden"></div>
+        </div>
+        <button class="btn ghost small" id="btnMulti" title="进入多选，可批量操作">多选</button>
+      </div>
+      <div class="multi-bar hidden" id="multiBar">
+        <span id="multiCount">已选 0</span>
+        <button class="btn small ghost" id="btnSelAll">全选</button>
+        <button class="btn small ghost" id="btnSelInv">反选</button>
+        <button class="btn small ghost" id="btnSelDone">完成</button>
+      </div>
+      <div class="project-grid" id="projectGrid"></div>
+      <details class="once-box hidden" id="onceBox">
+        <summary><span class="caret">▸</span>一次性下载 <em id="onceCount">0</em><span class="once-tip">下完即停，不参与定时检查</span></summary>
+        <div class="project-grid" id="onceGrid"></div>
+      </details>
+      <div class="bulk-bar hidden" id="bulkBar">
+        <button class="btn small primary" data-bulk="subscribe">加订阅</button>
+        <button class="btn small" data-bulk="silent">静默下载</button>
+        <button class="btn small" data-bulk="monitor">仅推送</button>
+        <button class="btn small" data-bulk="resume">恢复</button>
+        <button class="btn small danger" data-bulk="pause">暂停订阅</button>
+      </div>
+    </section>
+
+    <section class="view hidden" id="view-files">
+      <div class="toolbar">
+        <div class="search-wrap files-search">
+          <svg viewBox="0 0 24 24"><path d="M10 4a6 6 0 104.47 10.03l4.25 4.25 1.42-1.42-4.25-4.25A6 6 0 0010 4zm0 2a4 4 0 110 8 4 4 0 010-8z"/></svg>
+          <input id="fileSearch" placeholder="搜索文件 / 目录名" autocomplete="off" spellcheck="false">
+          <button class="search-clear hidden" id="fileSearchClear" type="button" title="清空搜索">
+            <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+        <div class="dd" id="ddFileSort">
+          <button class="dd-btn" type="button"><span class="dd-label">文件名称</span><span class="dd-dir" id="btnFileSortDir" title="切换升序 / 降序"></span><svg class="dd-caret" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5z"/></svg></button>
+          <div class="dd-menu hidden"></div>
+        </div>
+        <button class="btn small ghost" id="btnFilesExpand" title="一键展开或收起所有目录层级">
+          <svg class="line-ic expand-ic" viewBox="0 0 24 24"><path d="M7 9.5L12 4.5l5 5M7 14.5l5 5 5-5"/></svg><span id="filesExpandText">全部展开</span>
+        </button>
+        <button class="btn small ghost" id="btnFilesRefresh">刷新</button>
+      </div>
+      <div class="files-root-line">
+        <span class="desc" id="filesRoot">下载目录</span>
+        <span class="files-matched hidden" id="filesMatched"></span>
+      </div>
+      <div class="file-tree" id="fileTree"></div>
+    </section>
+
+    <section class="view hidden" id="view-logs">
+      <div class="toolbar">
+        <div class="seg" id="logFilter">
+          <button class="active" data-l="all">全部</button>
+          <button data-l="info">信息</button>
+          <button data-l="warn">警告</button>
+          <button data-l="error">错误</button>
+        </div>
+        <div class="log-jump">
+          <button class="btn ghost small" id="btnLogExport" title="导出全部日志为 TXT，按时间正序，保存到浏览器默认下载目录">
+            <svg class="line-ic" viewBox="0 0 24 24"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 20h16"/></svg>下载 TXT
+          </button>
+          <button class="btn ghost small" id="btnLogTop" title="跳到最新一条">↑ 最新</button>
+          <button class="btn ghost small" id="btnLogEnd" title="跳到最早一条">↓ 最早</button>
+        </div>
+      </div>
+      <div class="log-box" id="logFull"></div>
+    </section>
+
+    <section class="view hidden" id="view-settings">
+      <div class="settings-grid" id="settingsGrid"></div>
+      <div class="panel">
+        <div class="panel-head"><h2>备份与恢复</h2><span class="hint">换设备、重装时用</span></div>
+        <div class="panel-body form">
+          <div class="backup-notice"><b>升级 / 重装前建议先导出备份</b><br>飞牛卸载应用只移除程序，设置、项目和访问令牌会留在数据目录里，重装后自动接着用；Docker 版重建容器若没挂载持久卷，库会丢。导出一次 zip 只要几秒，恢复后原样回来。</div>
+          <div class="desc">备份是一个 zip，包含配置、项目、版本与产物记录，<b>不含已下载的文件</b>。恢复会覆盖当前数据并自动重启服务，旧库会留一份 <code>app.db.before-restore.*</code>。</div>
+          <div class="row-wrap" style="margin-top:10px">
+            <button class="btn ghost" id="btnBackup">导出备份</button>
+            <button class="btn ghost" id="btnRestore">从备份恢复…</button>
+            <input type="file" id="restoreFile" accept=".zip,application/zip" class="hidden">
+          </div>
+          <div class="desc warn">库里存着 GitHub Token、飞书 Webhook 和访问令牌，备份文件请当作密码一样保管。</div>
+          <div class="data-purge">
+            <div class="data-purge-head">想彻底删掉数据？</div>
+            <div class="data-purge-body">卸载不会删数据。要清空就手动删掉这个目录（删前先在应用中心「停用」应用）：</div>
+            <code class="data-purge-path" id="dataDirPath">/fpk安装所在盘符/@appdata/ghubfreebox</code>
+            <div class="data-purge-hint hidden" id="dataDirHint">「fpk安装所在盘符」按你的实际安装位置替换，一般是 <code>/vol1</code> 至 <code>/vol9</code> 之一。</div>
+            <div class="data-purge-body">里面是 <code>app.db</code>（设置、项目、令牌）和 <code>downloads</code>（已下载文件）。删掉即彻底重置，重装也不会再恢复；Docker 版删掉挂载卷里的同名目录即可。</div>
+          </div>
+        </div>
+      </div>
+      <div class="panel danger-panel">
+        <div class="panel-head"><h2>维护</h2></div>
+        <div class="panel-body row-wrap">
+          <button class="btn ghost" id="btnCleanupAll">立即执行一次全量清理</button>
+          <span class="hint">按「保留版本数」删除超出部分的历史文件</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="view hidden" id="view-about">
+      <div class="about-card">
+        <div class="about-logo"><img src="icon.png?v=1.0.1" alt="GhubFreeBox"></div>
+        <h2 class="about-name">GhubFreeBox</h2>
+        <p class="about-tagline">轻量 Release 追踪 · Python + SQLite</p>
+        <div class="about-vers">
+          <div class="about-ver"><span>当前版本</span><b id="aboutCurrent">v1.0.1</b></div>
+          <div class="about-ver"><span>技术栈</span><b>Python 3 · 零依赖</b></div>
+        </div>
+        <div class="about-actions">
+          <button class="btn primary" id="btnCheckUpdate">
+            <svg viewBox="0 0 24 24"><path d="M12 5V2L7 6l5 4V7a5 5 0 11-5 5H5a7 7 0 107-7z"/></svg>检查更新
+          </button>
+          <button class="btn primary about-update hidden" id="btnApplyUpdate">
+            <svg class="line-ic" viewBox="0 0 24 24"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 20h16"/></svg>立即更新
+          </button>
+          <button class="btn ghost" id="btnRestartPanel">
+            <svg class="line-ic" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1114 5M4 12V7m0 5h5"/></svg>重启面板
+          </button>
+          <a class="btn ghost" href="https://github.com/lelewin/GhubFreeBox" target="_blank" rel="noopener">访问 GitHub</a>
+        </div>
+        <div class="about-status" id="aboutStatus">点击「检查更新」查看是否有新版本。</div>
+        <div class="about-notes hidden" id="aboutNotes"></div>
+        <div class="about-hint">更新在后台下载并校验，完成后自动重启面板（PID 不变），数据与设置不会丢失。飞牛 FPK 覆盖安装依然可用，且版本更高时会自动优先使用安装包的版本。</div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="modal-mask hidden" id="modalMask">
+  <div class="modal" id="modal">
+    <div class="modal-head"><h3 id="modalTitle">添加项目</h3><button class="icon-btn" id="modalClose">✕</button></div>
+    <div class="modal-body" id="modalBody"></div>
+    <div class="modal-foot" id="modalFoot"></div>
+  </div>
+</div>
+
+<div class="toasts" id="toasts"></div>
+
+<script src="app.js?v=1.0.1"></script>
+</body>
+</html>

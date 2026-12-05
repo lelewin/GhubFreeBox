@@ -1,0 +1,6 @@
+#!/bin/bash
+# 卸载前置：先停服务
+set -uo pipefail
+DIR="$(cd "$(dirname "$0")" && pwd)"
+"${DIR}/main" stop >/dev/null 2>&1
+exit 0

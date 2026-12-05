@@ -1,0 +1,71 @@
+name: docker
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/ghubfreebox
+          tags: |
+            type=semver,pattern={{version}}
+            type=ref,event=branch
+            type=raw,value=latest
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # 把 GHCR 里的多架构镜像同步一份到 Docker Hub（国内加速源只代理 Docker Hub）
+  # 前提：仓库 Settings → Secrets and variables → Actions 里配好
+  #   DOCKERHUB_USERNAME = lelewin6
+  #   DOCKERHUB_TOKEN    = Docker Hub 的 Access Token（Read & Write）
+  # 没配就自动跳过，不影响 GHCR 构建
+  sync-dockerhub:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Copy image to Docker Hub
+        env:
+          DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          DH_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -e
+          if [ -z "$DH_TOKEN" ] || [ -z "$DH_USER" ]; then
+            echo "未配置 DOCKERHUB_USERNAME / DOCKERHUB_TOKEN，跳过同步"
+            exit 0
+          fi
+          TAG="$(tr -d '[:space:]' < VERSION)"
+          SRC="ghcr.io/${GITHUB_REPOSITORY_OWNER}/ghubfreebox"
+          curl -sSL https://github.com/google/go-containerregistry/releases/latest/download/go-containerregistry_Linux_x86_64.tar.gz | tar xz crane
+          echo "$DH_TOKEN" | ./crane auth login docker.io -u "$DH_USER" --password-stdin
+          ./crane copy "${SRC}:${TAG}" "${DH_USER}/ghubfreebox:${TAG}"
+          ./crane copy "${SRC}:latest" "${DH_USER}/ghubfreebox:latest"
+          # 旧镜像名继续同步，已写死 lelewin6/githubusfree 的 compose 不至于停在旧版本
+          ./crane copy "${SRC}:${TAG}" "${DH_USER}/githubusfree:${TAG}"
+          ./crane copy "${SRC}:latest" "${DH_USER}/githubusfree:latest"
+          echo "已同步 ${DH_USER}/ghubfreebox 与旧名 ${DH_USER}/githubusfree（:${TAG} 与 :latest）"

@@ -1,0 +1,295 @@
+#!/bin/bash
+# 安装后置：准备数据目录；处理安装向导里用户选的下载目录
+set -uo pipefail
+
+APP_NAME="${TRIM_APPNAME:-ghubfreebox}"
+if [ -n "${TRIM_PKGVAR:-}" ]; then
+    DATA_DIR="${TRIM_PKGVAR}"
+else
+    APP_DIR="${TRIM_APPDEST:-/var/apps/${APP_NAME}}"
+    APP_VOL="$(printf '%s' "${APP_DIR}" | awk -F/ 'NF>2 && $2 ~ /^vol/ {print "/"$2; exit}')"
+    if [ -n "${APP_VOL}" ]; then
+        DATA_DIR="${APP_VOL}/@appdata/${APP_NAME}"
+    else
+        DATA_DIR="${APP_DIR}/var"
+    fi
+fi
+LOG="${DATA_DIR}/install.log"
+
+mkdir -p "${DATA_DIR}" "${DATA_DIR}/downloads" 2>/dev/null
+log() { echo "[$(date '+%F %T')] $1" >> "${LOG}" 2>/dev/null; }
+
+# ---------- 旧包名数据迁移（githubusfree → ghubfreebox，1.0.0 起） ----------
+# appname 改了，平台注入的 TRIM_PKGVAR 也跟着变（/volN/@appdata/githubusfree →
+# /volN/@appdata/ghubfreebox）。不搬的话老用户升级后配置、项目库、下载目录设置全丢。
+# 只在「新目录还没有 app.db」时搬（= 第一次装新版），重装/升级绝不覆盖新数据。
+LEGACY_APP_NAME="githubusfree"
+MIGRATED_DL=0
+
+find_legacy_data() {
+    # 优先同卷（最常见）；不在同卷时，全盘找唯一一份旧数据，避免装到别的盘就迁不过去
+    local base cand count
+    base="$(dirname "${DATA_DIR}")"
+    [ -d "${base}/${LEGACY_APP_NAME}" ] && { printf '%s\n' "${base}/${LEGACY_APP_NAME}"; return 0; }
+    count=0
+    for cand in /vol*/@appdata/"${LEGACY_APP_NAME}"; do
+        [ -d "${cand}" ] || continue
+        count=$((count+1))
+        base="${cand}"
+    done
+    [ "${count}" = "1" ] && printf '%s\n' "${base}"
+    return 0
+}
+
+migrate_legacy_data() {
+    case "${DATA_DIR}" in
+        */"@appdata/${APP_NAME}") ;;
+        *) return 0 ;;
+    esac
+    local old_data n f d
+    old_data="$(find_legacy_data)"
+    [ -n "${old_data}" ] || return 0
+    if [ -e "${DATA_DIR}/app.db" ]; then
+        log "新目录已有 app.db，跳过旧版数据迁移（${old_data} 原样保留）"
+        return 0
+    fi
+    n=0
+    for f in app.db app.db-wal app.db-shm download_dir update.json; do
+        [ -f "${old_data}/${f}" ] || continue
+        cp -a "${old_data}/${f}" "${DATA_DIR}/${f}" 2>/dev/null && n=$((n+1))
+    done
+    # 迁移来的 download_dir 是用户自己选过的目录，后面「向导没填就删掉」那步不能把它删了
+    [ -f "${DATA_DIR}/download_dir" ] && MIGRATED_DL=1
+    # downloads 用硬链接：同一卷上不占额外空间，几十 GB 也是秒级；跨卷时退回普通复制。
+    # runtime/ 是应用内自更新的「代码覆盖层」，启动脚本优先用它，**不能跨包名迁移**：
+    # 旧 runtime 里的代码 APP_NAME 仍是旧包名，搬过来等于让新包装了旧应用，界面、数据目录全错。
+    for d in downloads; do
+        [ -d "${old_data}/${d}" ] || continue
+        mkdir -p "${DATA_DIR}/${d}" 2>/dev/null
+        if cp -al "${old_data}/${d}/." "${DATA_DIR}/${d}/" 2>/dev/null \
+                || cp -a "${old_data}/${d}/." "${DATA_DIR}/${d}/" 2>/dev/null; then
+            n=$((n+1))
+        fi
+    done
+    log "已从旧版目录 ${old_data} 迁移 ${n} 项到 ${DATA_DIR}（旧目录保留，可在确认无误后手动删除）"
+    # 旧版还装着的时候两边会各跑一份，提醒一下（只记日志，不弹窗打断安装）
+    if [ -f "${old_data}/app.pid" ] && kill -0 "$(head -n1 "${old_data}/app.pid" 2>/dev/null | tr -d '[:space:]')" 2>/dev/null; then
+        log "⚠️ 旧版 githubusfree 仍在运行：建议在应用中心卸载旧版（卸载向导选『保留现有文件』），否则两套会各跑一份"
+    fi
+    # 旧版的端口也带过来，省得用户装完发现端口变了找不到
+    local vol_root old_etc old_port
+    vol_root="$(dirname "$(dirname "${old_data}")")"
+    old_etc="${vol_root}/@appconf/${LEGACY_APP_NAME}"
+    old_port="$(grep -E '^WEB_PORT=' "${old_etc}/ports.conf" 2>/dev/null | tail -n1 | cut -d= -f2 | tr -d '[:space:]')"
+    [ -n "${old_port}" ] && log "旧版端口为 ${old_port}，本次安装以向导填写的端口为准"
+}
+
+migrate_legacy_data
+
+# ---------- 访问端口（安装向导 wizard_access_port） ----------
+# 端口单一事实源：${PKG_ETC}/ports.conf；同时同步 ui/config（桌面图标跳转）、
+# manifest service_port（应用中心端口登记）、AppCenter DB（打开应用用的地址）。
+APP_DEST="${TRIM_APPDEST:-/var/apps/${APP_NAME}}"
+PKG_ETC="${TRIM_PKGETC:-/var/apps/${APP_NAME}/etc}"
+PORT_IN="${wizard_access_port:-${wizard_app_port:-${access_port:-18899}}}"
+PORT="$(printf '%s' "${PORT_IN}" | tr -d '[:space:]')"
+case "${PORT}" in
+    ''|*[!0-9]*)
+        echo "端口必须是数字，收到：${PORT_IN}" >&2
+        exit 1
+        ;;
+esac
+if [ "${PORT}" -lt 1024 ] || [ "${PORT}" -gt 65535 ]; then
+    echo "端口 ${PORT} 超出范围，请填 1024-65535 之间" >&2
+    exit 1
+fi
+
+listen_pids() {
+    if command -v ss >/dev/null 2>&1; then
+        ss -H -ltnp "sport = :$1" 2>/dev/null | grep -oE 'pid=[0-9]+' | cut -d= -f2
+    elif command -v netstat >/dev/null 2>&1; then
+        netstat -ltnp 2>/dev/null | awk -v p=":$1\$" '$4 ~ p {print $7}' | cut -d/ -f1
+    fi | sort -u
+}
+
+is_listening() {
+    if command -v ss >/dev/null 2>&1; then
+        [ -n "$(ss -H -ltn "sport = :$1" 2>/dev/null)" ]
+    elif command -v netstat >/dev/null 2>&1; then
+        netstat -ltn 2>/dev/null | awk -v p=":$1\$" '$4 ~ p {f=1} END {exit !f}'
+    else
+        return 1
+    fi
+}
+
+current_manifest_port() {
+    local mf
+    for mf in "/var/apps/${APP_NAME}/manifest" "${APP_DEST}/manifest"; do
+        [ -r "${mf}" ] || continue
+        grep -E '^service_port' "${mf}" 2>/dev/null | grep -oE '[0-9]+' | head -n1
+        return 0
+    done
+}
+
+# 端口被占用就中止。重装/升级时旧实例还活着、且占着这个端口，视为沿用，不算冲突。
+# （部分环境看不全监听进程 pid，所以用 /proc 里的命令行兜底认亲）
+OLD_PID="$(head -n1 "${DATA_DIR}/app.pid" 2>/dev/null | tr -d '[:space:]')"
+if is_listening "${PORT}"; then
+    SELF=0
+    PIDS="$(listen_pids "${PORT}")"
+    if [ -n "${OLD_PID}" ] && printf '%s\n' "${PIDS}" | grep -qx "${OLD_PID}"; then
+        SELF=1
+    fi
+    if [ "${SELF}" = "0" ] && [ -n "${OLD_PID}" ] && kill -0 "${OLD_PID}" 2>/dev/null \
+            && [ "${PORT}" = "$(current_manifest_port)" ] \
+            && tr '\0' ' ' < "/proc/${OLD_PID}/cmdline" 2>/dev/null | grep -q 'server/main.py'; then
+        SELF=1
+    fi
+    if [ "${SELF}" = "0" ]; then
+        echo "端口 ${PORT} 已被其它程序占用，请换一个端口后重新安装。" >&2
+        exit 1
+    fi
+fi
+
+if mkdir -p "${PKG_ETC}" 2>/dev/null && printf 'WEB_PORT=%s\n' "${PORT}" > "${PKG_ETC}/ports.conf" 2>/dev/null; then
+    chmod 644 "${PKG_ETC}/ports.conf" 2>/dev/null
+else
+    printf 'WEB_PORT=%s\n' "${PORT}" > "${DATA_DIR}/ports.conf" 2>/dev/null
+    PKG_ETC="${DATA_DIR}"
+fi
+log "port = ${PORT}"
+
+# ui/config 决定桌面图标跳到哪个端口；manifest service_port 是应用中心登记值
+sync_port_files() {
+    local f
+    for f in "${APP_DEST}/ui/config" "/var/apps/${APP_NAME}/target/ui/config" "/var/apps/${APP_NAME}/ui/config"; do
+        [ -f "${f}" ] || continue
+        sed -i -E "s/(\"port\"[[:space:]]*:[[:space:]]*\")[0-9]+(\")/\1${PORT}\2/" "${f}" 2>/dev/null
+    done
+    for f in "/var/apps/${APP_NAME}/manifest" "${APP_DEST}/manifest"; do
+        [ -f "${f}" ] || continue
+        sed -i -E "s|^(service_port[[:space:]]*=).*|\1 ${PORT}|" "${f}" 2>/dev/null
+    done
+}
+sync_port_files
+
+# ---------- 清理旧版自更新覆盖层（runtime/） ----------
+# 启动脚本优先跑 ${DATA_DIR}/runtime/main.py，它是应用内自更新留下的代码覆盖层。
+# 1.0.0 首次安装时曾把旧包名的 runtime 一起搬过来，结果新装的应用跑的是 1.7.23 的旧代码
+# （界面还是旧名字、数据目录也指回旧包名）。这里按版本判断：
+#   runtime 版本 ≤ 包内版本 → 是陈旧覆盖层，删掉，让包内代码生效；
+#   runtime 版本 > 包内版本 → 用户确实自更新过，保留。
+drop_stale_runtime() {
+    local rt="${DATA_DIR}/runtime" rt_ver="" rt_app="" pkg_ver="" mf
+    [ -d "${rt}" ] || return 0
+    # 先看覆盖层里有没有旧包名的痕迹。包名换过（githubusfree → ghubfreebox）时，
+    # 旧覆盖层必然属于旧应用，无论版本号多大都要清掉——本项目版本号重置过，
+    # 1.7.23 在数值上大于 1.0.1，只比版本会把旧应用代码误判成"用户自更新过"。
+    if grep -qi "${LEGACY_APP_NAME}" "${rt}/main.py" 2>/dev/null; then
+        rm -rf "${rt}" 2>/dev/null
+        log "已清除旧版（${LEGACY_APP_NAME}）的代码覆盖层 runtime"
+        return 0
+    fi
+    rt_ver="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${rt}/update.json" 2>/dev/null | head -n1)"
+    # 优先读本次安装包解压出来的 manifest（新版本），再退回已安装目录的
+    for mf in "${APP_DEST}/manifest" "/var/apps/${APP_NAME}/manifest"; do
+        [ -r "${mf}" ] || continue
+        pkg_ver="$(grep -m1 '^version' "${mf}" 2>/dev/null | sed 's/.*=[[:space:]]*//' | tr -d '[:space:]')"
+        [ -n "${pkg_ver}" ] && break
+    done
+    [ -n "${rt_ver}" ] && [ -n "${pkg_ver}" ] || return 0
+    if [ "$(printf '%s\n%s\n' "${rt_ver}" "${pkg_ver}" | sort -V | tail -n1)" = "${pkg_ver}" ]; then
+        rm -rf "${rt}" 2>/dev/null
+        log "已清除陈旧的自更新覆盖层 runtime（${rt_ver} ≤ 包内 ${pkg_ver}）"
+    else
+        log "保留 runtime 覆盖层（${rt_ver} > 包内 ${pkg_ver}，用户自更新过）"
+    fi
+}
+drop_stale_runtime
+
+# AppCenter DB：app_service.url 是「打开应用」的地址，装完可能被平台默认值覆盖，
+# 所以立即写一次，再延迟两次补写（与 daidai-panel / moo 同款做法）。
+sync_db() {
+    command -v psql >/dev/null 2>&1 || return 0
+    psql -h /var/run/postgresql -d appcenter -U postgres -v ON_ERROR_STOP=0 >/dev/null 2>&1 <<SQL || true
+UPDATE app SET service_url='http://' || chr(36) || '{host}:${PORT}/', updated_at=now() WHERE app_name='${APP_NAME}';
+UPDATE app_service SET url='http://' || chr(36) || '{host}:${PORT}/', default_url='http://' || chr(36) || '{host}:${PORT}/', updated_at=now()
+ WHERE app_id=(SELECT id FROM app WHERE app_name='${APP_NAME}' LIMIT 1);
+SQL
+}
+sync_db
+( sleep 3; sync_db ) >/dev/null 2>&1 &
+( sleep 8; sync_db ) >/dev/null 2>&1 &
+
+# 数据目录如果被 root 建出来，交回给包用户（服务默认以它运行）
+if [ "$(id -u)" = "0" ] && id -u "${APP_NAME}" >/dev/null 2>&1; then
+    PKG_UID="$(id -u "${APP_NAME}")"
+    PKG_GID="$(id -g "${APP_NAME}")"
+    if [ "$(stat -c %u "${DATA_DIR}" 2>/dev/null)" = "0" ]; then
+        chown -R "${PKG_UID}:${PKG_GID}" "${DATA_DIR}" 2>/dev/null
+    fi
+fi
+
+# 用户在安装向导里填的下载目录（wizard_download_dir）
+DL="${wizard_download_dir:-}"
+DL="$(printf '%s' "${DL}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+if [ -n "${DL}" ]; then
+    case "${DL}" in
+        /*) ;;
+        *) echo "下载目录要填绝对路径（以 / 开头）" >&2; exit 1 ;;
+    esac
+    DL="$(printf '%s' "${DL}" | sed 's:/*$::')"
+    if [ ! -d "${DL}" ]; then
+        DL_PARENT="$(dirname "${DL}")"
+        if [ ! -d "${DL_PARENT}" ]; then
+            echo "上级目录 ${DL_PARENT} 不存在。请先在「文件管理」里创建并授予访问权限，再填写该目录。" >&2
+            exit 1
+        fi
+        mkdir -p "${DL}" 2>/dev/null || {
+            echo "无法创建目录 ${DL}，请确认上级目录存在且可写" >&2
+            exit 1
+        }
+        # 安装脚本以 root 运行，新建出来的目录会归 root；这里改回上级目录的属主，
+        # 效果等同用户在文件管理器里新建文件夹（否则服务降权后进不去）。
+        P_UID="$(stat -c %u "${DL_PARENT}" 2>/dev/null)"
+        P_GID="$(stat -c %g "${DL_PARENT}" 2>/dev/null)"
+        if [ "$(id -u)" = "0" ] && [ -n "${P_UID}" ] && [ "${P_UID}" != "0" ]; then
+            chown "${P_UID}:${P_GID}" "${DL}" 2>/dev/null
+        fi
+    fi
+    DL_UID="$(stat -c %u "${DL}" 2>/dev/null)"
+    DL_GID="$(stat -c %g "${DL}" 2>/dev/null)"
+    if [ -z "${DL_UID}" ]; then
+        echo "读取不到 ${DL} 的属主信息" >&2
+        exit 1
+    fi
+    if [ "${DL_UID}" = "0" ]; then
+        echo "目录 ${DL} 属于 root，普通用户无法写入。请先在「文件管理」里创建该目录并授予 ghubfreebox 访问权限，或改用 /vol1/1000/ 下的目录。" >&2
+        exit 1
+    fi
+    if [ "$(id -u)" = "0" ] && command -v setpriv >/dev/null 2>&1; then
+        if ! setpriv --reuid "${DL_UID}" --regid "${DL_GID}" --init-groups -- \
+                sh -c 'test -w "$1"' _ "${DL}" 2>/dev/null; then
+            echo "目录 ${DL} 的属主对它没有写权限（通常是上级目录权限限制），请换一个目录" >&2
+            exit 1
+        fi
+    elif [ "$(id -u)" = "${DL_UID}" ] && [ ! -w "${DL}" ]; then
+        # 非 root 场景（本地调试 / 手工解包安装）：直接按当前身份判断
+        echo "目录 ${DL} 没有写权限，请检查权限后重试" >&2
+        exit 1
+    fi
+    printf '%s\n' "${DL}" > "${DATA_DIR}/download_dir.tmp" \
+        && mv -f "${DATA_DIR}/download_dir.tmp" "${DATA_DIR}/download_dir"
+    chmod 644 "${DATA_DIR}/download_dir"
+    log "download dir = ${DL} (owner ${DL_UID}:${DL_GID})"
+else
+    if [ "${MIGRATED_DL:-0}" = "1" ]; then
+        log "download dir = 沿用旧版设置（$(head -n1 "${DATA_DIR}/download_dir" 2>/dev/null)）"
+    else
+        rm -f "${DATA_DIR}/download_dir" 2>/dev/null
+        log "download dir = default (${DATA_DIR}/downloads)"
+    fi
+fi
+
+log "install: data=${DATA_DIR} python=$(/var/apps/python312/target/bin/python3 -V 2>/dev/null || echo missing)"
+exit 0
