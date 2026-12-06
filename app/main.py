@@ -42,7 +42,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "GhubFreeBox"
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 UA = "%s/%s" % (APP_NAME, VERSION)
 
 # 项目运行方式：track 自动下载并通知 / silent 自动下载但不通知 /
@@ -75,6 +75,20 @@ DEFAULT_SETTINGS = {
     "storage_layout": "by_project",
     "feishu_webhook": "",
     "feishu_secret": "",
+    # ---- 通知渠道开关与配置（全部渠道收进设置页一个下拉框，勾选框控制开关）----
+    "ch_feishu_enabled": "1",
+    "ch_dingtalk_enabled": "0",
+    "dingtalk_webhook": "",
+    "dingtalk_secret": "",
+    "ch_wecom_enabled": "0",
+    "wecom_webhook": "",
+    "ch_ntfy_enabled": "0",
+    "ntfy_url": "",                     # 完整主题地址，如 https://ntfy.sh/mytopic
+    "ch_gotify_enabled": "0",
+    "gotify_url": "",                   # 完整推送地址（含 token），如 https://gotify.example.com/message?token=xxx
+    "ch_bark_enabled": "0",
+    "bark_server": "https://api.day.app",
+    "bark_key": "",                     # Bark App 推送 URL 末段那串
     "public_base_url": "",
     "notify_on_error": "1",
     "access_token": "",
@@ -1559,6 +1573,176 @@ def send_feishu(cfg, title, lines, buttons=None, template="blue"):
     return False, r.get("msg") or r.get("StatusMessage") or str(r)[:200]
 
 
+def to_plain(text):
+    """lark_md → 纯文本：**加粗**、[文字](url)、# 标题井号都降级，保留换行。
+    Bark / 部分通用 Webhook 目标不认 Markdown，推送前过一遍。"""
+    out = str(text or "")
+    out = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", r"\1 \2", out)
+    out = out.replace("**", "").replace("__", "")
+    out = re.sub(r"^#{1,6}\s*", "", out, flags=re.M)
+    return out.strip()
+
+
+def http_post_raw(url, data, headers=None, timeout=8):
+    """通用 POST：Content-Type 由调用方决定（JSON / 表单都要发），返回解析后的 dict。
+    非 2xx 由 urlopen 抛 HTTPError，调用方按异常处理。"""
+    h = {"User-Agent": UA}
+    h.update(headers or {})
+    req = urllib.request.Request(url, data=data, method="POST", headers=h)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", "replace")
+    try:
+        return json.loads(raw)
+    except Exception:
+        return {"raw": raw}
+
+
+def send_bark(cfg, title, lines, buttons=None, template="blue"):
+    """Bark（iOS 推送）：POST {server}/{key}。不支持 Markdown 与多按钮，
+    只带一个 url 用于点击跳转；正文降级为纯文本并截到 1000 字符。"""
+    key = (cfg.get("bark_key") or "").strip()
+    if not key:
+        return False, "未配置 Bark Key"
+    server = (cfg.get("bark_server") or "https://api.day.app").strip().rstrip("/")
+    url = "%s/%s" % (server, urllib.parse.quote(key, safe=""))
+    body_text = to_plain("\n\n".join(ln for ln in lines if ln))[:1000]
+    payload = {"title": title, "body": body_text, "group": "GhubFreeBox", "isArchive": "1"}
+    if buttons:
+        payload["url"] = buttons[0][1]
+    try:
+        r = http_post_raw(url, json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                          {"Content-Type": "application/json; charset=utf-8"})
+    except Exception as e:
+        return False, str(e)
+    if r.get("code") == 200:
+        return True, ""
+    return False, r.get("message") or str(r)[:200]
+
+
+def dingtalk_sign(secret, ts):
+    """钉钉加签：以 secret 为密钥对 "timestamp\\nsecret" 做 HmacSHA256，base64 后必须 urlencode。"""
+    string_to_sign = "%s\n%s" % (ts, secret)
+    digest = hmac.new(secret.encode("utf-8"), string_to_sign.encode("utf-8"), hashlib.sha256).digest()
+    return urllib.parse.quote_plus(base64.b64encode(digest).decode("utf-8"))
+
+
+_ding_rate_lock = threading.Lock()
+_ding_times = []            # 最近 20 次发送的时间戳，滑动窗口限流（钉钉 20 条/分钟）
+
+
+def _dingtalk_throttle():
+    while True:
+        with _ding_rate_lock:
+            now = time.time()
+            if len(_ding_times) >= 20 and now - _ding_times[0] < 60:
+                wait = 60 - (now - _ding_times[0]) + 0.3
+            else:
+                _ding_times.append(now)
+                return
+        time.sleep(min(wait, 30))
+
+
+def send_dingtalk(cfg, title, lines, buttons=None, template="blue"):
+    """钉钉自定义机器人：actionCard 保留多按钮。text 里有有限 Markdown，**粗体** 认。
+    安全设置选「自定义关键词」时消息里必须含该词，否则 errcode 310000——标题模板就是关键词的落点。"""
+    hook = (cfg.get("dingtalk_webhook") or "").strip()
+    if not hook:
+        return False, "未配置钉钉机器人 Webhook"
+    _dingtalk_throttle()
+    secret = (cfg.get("dingtalk_secret") or "").strip()
+    if secret:
+        ts = str(int(time.time() * 1000))
+        hook += ("&" if "?" in hook else "?") + "timestamp=%s&sign=%s" % (ts, dingtalk_sign(secret, ts))
+    text = "\n\n".join(ln for ln in lines if ln)[:6000]
+    card = {"title": title, "text": text}
+    if buttons:
+        card["btns"] = [{"title": b[0], "actionURL": b[1]} for b in buttons[:6]]
+        card["btnOrientation"] = "1"
+    payload = {"msgtype": "actionCard", "actionCard": card}
+    try:
+        r = http_post_json(hook, payload)
+    except Exception as e:
+        return False, str(e)
+    if r.get("errcode") == 0:
+        return True, ""
+    return False, r.get("errmsg") or str(r)[:200]
+
+
+def send_wecom(cfg, title, lines, buttons=None, template="blue"):
+    """企业微信群机器人：markdown 消息，不支持按钮，链接并入正文；内容限 4096 字节。
+    没有「加签」概念，key 直接在 Webhook 地址里。"""
+    hook = (cfg.get("wecom_webhook") or "").strip()
+    if not hook:
+        return False, "未配置企业微信机器人 Webhook"
+    body_md = "\n\n".join(ln for ln in lines if ln)
+    if buttons:
+        # 按钮降级成文字链接（最多 4 个：控制台 + 前 3 个下载）
+        body_md += "\n\n" + "\n".join("**[%s](%s)**" % (b[0], b[1]) for b in buttons[:4])
+    content = ("**%s**\n\n%s" % (title, body_md)).encode("utf-8")[:4000].decode("utf-8", "ignore")
+    payload = {"msgtype": "markdown", "markdown": {"content": content}}
+    try:
+        r = http_post_json(hook, payload)
+    except Exception as e:
+        return False, str(e)
+    if r.get("errcode") == 0:
+        return True, ""
+    return False, r.get("errmsg") or str(r)[:200]
+
+
+def send_hook(cfg, title, lines, buttons=None, template="blue"):
+    """通用 Webhook：URL + JSON/表单 + 自定义 Header + body 模板。
+    JSON 模式下占位符的值自动做 JSON 字符串转义，用户模板里的引号不会被打穿。"""
+    url = (cfg.get("hook_url") or "").strip()
+    if not url:
+        return False, "未配置 Webhook 地址"
+    body_md = "\n\n".join(ln for ln in lines if ln)
+    plain = to_plain(body_md)
+    first_url = buttons[0][1] if buttons else ""
+    tpl = (cfg.get("hook_body") or "").strip() or '{"title":"{title}","content":"{body_text}"}'
+    ctype = (cfg.get("hook_content_type") or "json").strip().lower()
+
+    def esc(v):
+        return json.dumps(str(v), ensure_ascii=False)[1:-1]
+
+    vals = {"{title}": title, "{body}": body_md, "{body_text}": plain, "{url}": first_url}
+    headers = {}
+    for ln in (cfg.get("hook_headers") or "").splitlines():
+        if ":" in ln:
+            hk, hv = ln.split(":", 1)
+            if hk.strip():
+                headers[hk.strip()] = hv.strip()
+    if ctype == "form":
+        pairs = []
+        for ln in tpl.splitlines():
+            if "=" in ln:
+                k, v = ln.split("=", 1)
+                pairs.append((k.strip(), v))
+        for k, v in vals.items():
+            pairs = [(pk, pv.replace(k, str(v))) for pk, pv in pairs]
+        data = urllib.parse.urlencode(pairs).encode("utf-8")
+        headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
+    else:
+        out = tpl
+        for k, v in vals.items():
+            out = out.replace(k, esc(v))
+        try:
+            json.loads(out)
+        except Exception as e:
+            return False, "模板渲染后不是合法 JSON（%s），检查占位符是否写在了引号外面" % e
+        data = out.encode("utf-8")
+        headers.setdefault("Content-Type", "application/json; charset=utf-8")
+    try:
+        r = http_post_raw(url, data, headers)
+    except Exception as e:
+        return False, str(e)
+    # 宽松判断：HTTP 2xx 已通过，body 里没有明显错误码就算成功（各家 schema 不同）
+    if isinstance(r, dict) and "raw" not in r:
+        code = r.get("errcode", r.get("code", r.get("errno")))
+        if code is not None and code not in (0, 200):
+            return False, str(r.get("errmsg") or r.get("error") or r.get("message") or r)[:200]
+    return True, ""
+
+
 NOTIFY_PLACEHOLDERS = [
     ("{project}", "项目名"),
     ("{tag}", "版本号"),
@@ -1736,20 +1920,99 @@ def build_update_message(project, cfg, downloaded):
     return title, lines, buttons
 
 
+def send_ntfy(cfg, title, lines, buttons=None, template="blue"):
+    """ntfy：用户把完整主题地址（含 topic）填进 ntfy_url，服务端拆出 topic 后
+    以 JSON 方式发到站点根路径，避免非 ASCII 标题走 Header 传输的编码坑。"""
+    url = (cfg.get("ntfy_url") or "").strip()
+    p = urllib.parse.urlparse(url if url.startswith("http") else "")
+    if not p.netloc or not p.path.strip("/"):
+        return False, "未配置 ntfy 主题地址（形如 https://ntfy.sh/mytopic）"
+    payload = {
+        "topic": p.path.strip("/").split("/")[0],
+        "title": title[:200],
+        "message": ("\n\n".join(ln for ln in lines if ln))[:4000],
+        "markdown": True,
+    }
+    if buttons:
+        payload["click"] = buttons[0][1]
+    try:
+        r = http_post_json("%s://%s" % (p.scheme, p.netloc), payload)
+    except Exception as e:
+        return False, str(e)
+    if isinstance(r, dict) and r.get("id"):
+        return True, ""
+    return False, str(r.get("error") or r)[:200]
+
+
+def send_gotify(cfg, title, lines, buttons=None, template="blue"):
+    """Gotify：往 /message?token=xxx 发 JSON；Markdown 要显式声明 extras 才会渲染。"""
+    url = (cfg.get("gotify_url") or "").strip()
+    if not url.startswith("http"):
+        return False, "未配置 Gotify 推送地址（形如 https://gotify.example.com/message?token=xxx）"
+    body_md = "\n\n".join(ln for ln in lines if ln)
+    if buttons:
+        # Gotify 没有按钮，降级成文字链接（最多 4 个）
+        body_md += "\n\n" + "\n".join("[%s](%s)" % (b[0], b[1]) for b in buttons[:4])
+    payload = {
+        "title": title[:300],
+        "message": body_md[:4000],
+        "priority": 5,
+        "extras": {"client::display": {"contentType": "text/markdown"}},
+    }
+    try:
+        r = http_post_json(url, payload)
+    except Exception as e:
+        return False, str(e)
+    if isinstance(r, dict) and r.get("id"):
+        return True, ""
+    return False, str(r.get("error") or r)[:200]
+
+
+NOTIFY_CHANNELS = ("feishu", "wecom", "dingtalk", "ntfy", "gotify", "bark")
+NOTIFY_CHANNEL_LABELS = {"feishu": "飞书", "wecom": "企业微信", "dingtalk": "钉钉", "ntfy": "ntfy", "gotify": "Gotify", "bark": "Bark"}
+
+
+def channel_enabled(cfg, ch):
+    """渠道是否启用：老库没有 ch_feishu_enabled 键时，只要配了 Webhook 就当开着（兼容迁移）。"""
+    if ch == "feishu":
+        if str(cfg.get("ch_feishu_enabled", "1")) != "1":
+            return False
+        return bool((cfg.get("feishu_webhook") or "").strip())
+    return str(cfg.get("ch_%s_enabled" % ch, "0")) == "1"
+
+
+def send_channel(cfg, ch, title, lines, buttons=None, template="blue"):
+    if ch == "feishu":
+        return send_feishu(cfg, title, lines, buttons, template)
+    if ch == "dingtalk":
+        return send_dingtalk(cfg, title, lines, buttons, template)
+    if ch == "wecom":
+        return send_wecom(cfg, title, lines, buttons, template)
+    if ch == "ntfy":
+        return send_ntfy(cfg, title, lines, buttons, template)
+    if ch == "gotify":
+        return send_gotify(cfg, title, lines, buttons, template)
+    if ch == "bark":
+        return send_bark(cfg, title, lines, buttons, template)
+    return send_hook(cfg, title, lines, buttons, template)
+
+
 def notify_async(cfg, title, lines, buttons=None, template="blue", pid=None):
-    """真正发请求放到后台线程，避免慢 webhook 拖住检查流程。"""
-    if not (cfg.get("feishu_webhook") or "").strip():
+    """所有启用渠道并行推送，真正发请求放到后台线程，避免慢 webhook 拖住检查流程。"""
+    targets = [ch for ch in NOTIFY_CHANNELS if channel_enabled(cfg, ch)]
+    if not targets:
         return
 
     def worker():
-        try:
-            ok, err = send_feishu(cfg, title, lines, buttons, template)
-            if ok:
-                log("通知已推送：%s" % title, "info", pid)
-            else:
-                log("通知推送失败：%s" % err, "warn", pid)
-        except Exception as e:
-            log("通知推送异常：%s" % e, "warn", pid)
+        for ch in targets:
+            try:
+                ok, err = send_channel(cfg, ch, title, lines, buttons, template)
+                if ok:
+                    log("通知[%s]已推送：%s" % (NOTIFY_CHANNEL_LABELS[ch], title), "info", pid)
+                else:
+                    log("通知[%s]推送失败：%s %s" % (NOTIFY_CHANNEL_LABELS[ch], title, err), "warn", pid)
+            except Exception as e:
+                log("通知[%s]推送异常：%s" % (NOTIFY_CHANNEL_LABELS[ch], e), "warn", pid)
 
     threading.Thread(target=worker, daemon=True).start()
 
@@ -2423,6 +2686,25 @@ def state_payload(remote=False, https=False):
     cfg_view["feishu_webhook"] = ""
     cfg_view["feishu_secret_set"] = bool(cfg_view.get("feishu_secret"))
     cfg_view["feishu_secret"] = ""
+    wc_hook = cfg_view.get("wecom_webhook") or ""
+    cfg_view["wecom_webhook_set"] = bool(wc_hook)
+    cfg_view["wecom_webhook_hint"] = ("…" + wc_hook[-6:]) if wc_hook else ""
+    cfg_view["wecom_webhook"] = ""
+    dt_hook = cfg_view.get("dingtalk_webhook") or ""
+    cfg_view["dingtalk_webhook_set"] = bool(dt_hook)
+    cfg_view["dingtalk_webhook_hint"] = ("…" + dt_hook[-6:]) if dt_hook else ""
+    cfg_view["dingtalk_webhook"] = ""
+    cfg_view["dingtalk_secret_set"] = bool(cfg_view.get("dingtalk_secret"))
+    cfg_view["dingtalk_secret"] = ""
+    for k in ("ntfy_url", "gotify_url"):
+        v = cfg_view.get(k) or ""
+        cfg_view[k + "_set"] = bool(v)
+        cfg_view[k + "_hint"] = ("…" + v[-6:]) if v else ""
+        cfg_view[k] = ""
+    bk = cfg_view.get("bark_key") or ""
+    cfg_view["bark_key_set"] = bool(bk)
+    cfg_view["bark_key_hint"] = ("…" + bk[-6:]) if bk else ""
+    cfg_view["bark_key"] = ""
 
     projects = [project_view(p, cfg) for p in q("SELECT * FROM projects ORDER BY id")]
     track = [p for p in projects if p["mode"] != "once"]
@@ -3056,8 +3338,9 @@ class Handler(BaseHTTPRequestHandler):
         )
         log("新建项目 %s → %s（%s）" % (name, repo,
             {"monitor": "仅推通知", "silent": "静默下载不通知"}.get(mode, "订阅并下载")), "info", pid)
-        if mode == "monitor" and not (settings().get("feishu_webhook") or "").strip():
-            log("仅推通知项目尚未配置通知渠道，新版本只会记录在面板里", "warn", pid)
+        cfg_chk = settings()
+        if mode == "monitor" and not any(channel_enabled(cfg_chk, ch) for ch in NOTIFY_CHANNELS):
+            log("仅推通知项目尚未配置任何通知渠道，新版本只会记录在面板里", "warn", pid)
         dispatch(pid, "create")
         return self.send_json({"ok": True, "id": pid})
 
@@ -3201,6 +3484,47 @@ class Handler(BaseHTTPRequestHandler):
             patch["feishu_secret"] = str(body["feishu_secret"]).strip()
         if "clear_feishu_secret" in body and body["clear_feishu_secret"]:
             patch["feishu_secret"] = ""
+        # ---- 渠道开关（统一下拉卡：每家各一个布尔）----
+        for k in ("ch_feishu_enabled", "ch_dingtalk_enabled", "ch_wecom_enabled",
+                  "ch_ntfy_enabled", "ch_gotify_enabled", "ch_bark_enabled"):
+            if k in body:
+                patch[k] = "1" if str(body[k]) in ("1", "true", "on") else "0"
+        # ---- 钉钉 ----
+        if body.get("dingtalk_webhook"):
+            dt = str(body["dingtalk_webhook"]).strip()
+            if not dt.startswith("http"):
+                return self.send_error_json(400, "钉钉 Webhook 必须是 http(s) 地址")
+            patch["dingtalk_webhook"] = dt
+        if body.get("clear_dingtalk_webhook"):
+            patch["dingtalk_webhook"] = ""
+        if body.get("dingtalk_secret"):
+            patch["dingtalk_secret"] = str(body["dingtalk_secret"]).strip()
+        if body.get("clear_dingtalk_secret"):
+            patch["dingtalk_secret"] = ""
+        # ---- 企业微信 ----
+        if body.get("wecom_webhook"):
+            wc = str(body["wecom_webhook"]).strip()
+            if not wc.startswith("http"):
+                return self.send_error_json(400, "企业微信 Webhook 必须是 http(s) 地址")
+            patch["wecom_webhook"] = wc
+        if body.get("clear_wecom_webhook"):
+            patch["wecom_webhook"] = ""
+        # ---- ntfy / Gotify：地址即配置，极简 ----
+        for k in ("ntfy_url", "gotify_url"):
+            if body.get(k):
+                v = str(body[k]).strip()
+                if not v.startswith("http"):
+                    return self.send_error_json(400, "%s 地址必须是 http(s)" % k)
+                patch[k] = v
+            if body.get("clear_" + k):
+                patch[k] = ""
+        # ---- Bark ----
+        if body.get("bark_server") is not None:
+            patch["bark_server"] = str(body["bark_server"]).strip() or "https://api.day.app"
+        if body.get("bark_key"):
+            patch["bark_key"] = str(body["bark_key"]).strip()
+        if body.get("clear_bark_key"):
+            patch["bark_key"] = ""
         if body.get("github_token"):
             patch["github_token"] = str(body["github_token"]).strip()
         if "clear_github_token" in body and body["clear_github_token"]:
@@ -3282,20 +3606,27 @@ class Handler(BaseHTTPRequestHandler):
     def test_notify(self):
         body = self.read_json()
         cfg = dict(settings())
-        if body.get("feishu_webhook"):
-            cfg["feishu_webhook"] = str(body["feishu_webhook"]).strip()
-        if body.get("feishu_secret"):
-            cfg["feishu_secret"] = str(body["feishu_secret"]).strip()
+        # 草稿值覆盖：用户填了还没保存也能测（密码框留空 = 用已存值）
+        for k in ("feishu_webhook", "feishu_secret", "dingtalk_webhook", "dingtalk_secret",
+                  "wecom_webhook", "ntfy_url", "gotify_url", "bark_server", "bark_key"):
+            if body.get(k):
+                cfg[k] = str(body[k]).strip()
+            if body.get("clear_" + k):
+                cfg[k] = ""
+        ch = str(body.get("channel") or "feishu").strip().lower()
+        if ch not in NOTIFY_CHANNELS:
+            return self.send_error_json(400, "未知的通知渠道")
         base = (body.get("public_base_url") or cfg.get("public_base_url") or "").strip().rstrip("/")
         t0 = time.time()
         lines = [
-            "**这是一条测试消息**：收到即说明 Webhook（和加签密钥）配置正确。",
+            "**这是一条来自 %s 的测试消息**：收到即说明该渠道配置正确。" % APP_NAME,
             "**时间**：%s" % datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "**版本**：%s v%s" % (APP_NAME, VERSION),
         ]
         buttons = [("打开控制台", base, "default")] if base else None
-        ok, err = send_feishu(cfg, APP_NAME + " 通知测试", lines, buttons, "turquoise")
-        return self.send_json({"ok": ok, "error": err, "ms": int((time.time() - t0) * 1000)})
+        ok, err = send_channel(cfg, ch, APP_NAME + " 通知测试", lines, buttons, "turquoise")
+        return self.send_json({"ok": ok, "error": err, "channel": ch,
+                               "ms": int((time.time() - t0) * 1000)})
 
     def test_proxy(self):
         body = self.read_json()

@@ -1479,10 +1479,44 @@ window.addEventListener('resize', syncLogJump);
 
 /* ---------------- 设置 ---------------- */
 let settingsDirty = false;
+// 通知渠道统一卡：所有通知方式进一个下拉框，勾选框控制当前渠道开关
+const CH_LIST = ['feishu', 'wecom', 'dingtalk', 'ntfy', 'gotify', 'bark'];
+const CH_NAME = { feishu: '飞书机器人', wecom: '企业微信机器人', dingtalk: '钉钉机器人', ntfy: 'ntfy', gotify: 'Gotify', bark: 'Bark（iPhone 推送）' };
+let CH_ON = null;           // 各渠道启用状态快照（下拉菜单勾选实时更新，保存时全部写回）
+let CH_CFG = null;          // 各渠道是否已配置了 Webhook（清除按钮显隐用）
+let CH_CUR = 'feishu';      // 当前下拉选中的渠道（决定下方显示哪家的配置）
+// 通知预览的假数据：可编辑预览框里显示这些示例值，保存时 unfillTpl 换回 {占位符}。
+// count 的示例值太短（'1'），回填会误伤正文里的数字，所以不参与回退（标签插入的是占位符本身）。
+const TPL_SAMPLE = { project: 'v2rayNG', repo: '2dust/v2rayNG', tag: '2.3.15',
+  size: '24.7 MB', date: '2026-11-28 20:34', count: '1',
+  files: 'v2rayNG_2.3.15-fdroid_arm64-v8a.apk' };
+const FAKE_NOTES = '- 修复下载失败\n- 新增版本记录';
+const TPL_UNFILL_KEYS = Object.keys(TPL_SAMPLE).filter(k => k !== 'count')
+  .sort((a, b) => TPL_SAMPLE[b].length - TPL_SAMPLE[a].length);   // 长的先换，避免文件名里的版本号被拆换
+function unfillTpl(txt) {
+  let out = String(txt || '');
+  out = out.split(FAKE_NOTES).join('{changelog}');
+  TPL_UNFILL_KEYS.forEach(k => { out = out.split(TPL_SAMPLE[k]).join('{' + k + '}'); });
+  return out;
+}
 function renderSettings() {
   const d = S.state; if (!d) return;
   const s = d.settings;
   const authHours = Number(s.auth_session_hours || 0);
+  CH_ON = {
+    feishu: s.ch_feishu_enabled !== '0',
+    wecom: s.ch_wecom_enabled === '1',
+    dingtalk: s.ch_dingtalk_enabled === '1',
+    ntfy: s.ch_ntfy_enabled === '1',
+    gotify: s.ch_gotify_enabled === '1',
+    bark: s.ch_bark_enabled === '1',
+  };
+  CH_CFG = { feishu: s.feishu_webhook_set, wecom: s.wecom_webhook_set,
+    dingtalk: s.dingtalk_webhook_set, ntfy: s.ntfy_url_set, gotify: s.gotify_url_set,
+    bark: s.bark_key_set };
+  // 初始选中「已启用且已配置」的渠道，否则退到已配置的，再否则飞书
+  const chInit = CH_LIST.find(t => CH_ON[t] && CH_CFG[t]) || CH_LIST.find(t => CH_CFG[t]) || 'feishu';
+  CH_CUR = chInit;
   $('#settingsGrid').innerHTML = `
     <div class="panel"><div class="panel-head"><h2>下载通道</h2><span class="hint">三选一</span></div>
       <div class="panel-body form">
@@ -1563,60 +1597,114 @@ function renderSettings() {
         </div>
       </div></div>
 
-    <div class="panel"><div class="panel-head"><h2>通知 · 飞书机器人</h2></div>
+    <div class="panel span-full"><div class="panel-head"><h2>通知 · 推送渠道</h2><span class="hint">多开多推，互不影响</span></div>
       <div class="panel-body form">
-        <div class="field"><label>机器人 Webhook</label>
-          <input class="input" id="setFeishu" placeholder="${s.feishu_webhook_set ? '已配置（' + esc(s.feishu_webhook_hint) + '），留空不修改' : 'https://open.feishu.cn/open-apis/bot/v2/hook/xxxxxxxx'}">
-          <div class="desc">飞书群 → 设置 → 群机器人 → 添加「自定义机器人」，复制 Webhook 地址。留空则不发通知。</div></div>
-        <div class="grid2">
-          <div class="field"><label>加签密钥（可选）</label>
-            <input class="input" id="setFeishuSecret" type="password" placeholder="${s.feishu_secret_set ? '已设置，留空不修改' : '机器人开启「签名校验」时填这里'}">
-            <div class="desc">开启加签后必须填，否则会被飞书拒绝</div></div>
+        <div class="nt-grid">
+        <div class="nt-block">
+          <div class="nt-head">
+            <span style="display:flex;gap:8px;align-items:center">
+              <label class="switch" style="margin:0"><input type="checkbox" id="chSelOn" ${CH_ON[chInit] ? 'checked' : ''}></label>
+              <div class="chsel" id="chsel">
+                <button type="button" class="input chsel-btn" id="chselBtn"><span id="chselCur">${CH_NAME[chInit]}</span><span class="chsel-caret">▾</span></button>
+                <div class="chsel-menu hidden" id="chselMenu">
+                  ${CH_LIST.map(t => `
+                  <div class="chsel-item${chInit === t ? ' active' : ''}" data-sel="${t}">
+                    <input type="checkbox" data-en="${t}" ${CH_ON[t] ? 'checked' : ''}>
+                    <span>${CH_NAME[t]}</span>
+                    <span class="chsel-on${CH_ON[t] ? '' : ' hidden'}">已启用</span>
+                  </div>`).join('')}
+                </div>
+              </div>
+            </span>
+            <button class="btn small" data-ntest="${chInit}">测试</button>
+          </div>
+          <div class="chc-pane${chInit === 'feishu' ? '' : ' hidden'}" data-cc="feishu">
+            <div class="grid2">
+              <div class="field"><label>机器人 Webhook</label>
+                <input class="input" id="setFeishu" placeholder="${s.feishu_webhook_set ? '已配置（' + esc(s.feishu_webhook_hint) + '），留空不修改' : 'https://open.feishu.cn/open-apis/bot/v2/hook/xxxxxxxx'}"></div>
+              <div class="field"><label>加签密钥（可选）</label>
+                <input class="input" id="setFeishuSecret" type="password" placeholder="${s.feishu_secret_set ? '已设置，留空不修改' : '机器人开启「签名校验」时填这里'}"></div>
+            </div>
+            <div class="desc">飞书群 → 群机器人，复制 Webhook 地址。</div>
+          </div>
+          <div class="chc-pane${chInit === 'wecom' ? '' : ' hidden'}" data-cc="wecom">
+            <div class="field"><label>机器人 Webhook</label>
+              <input class="input" id="setWecomWebhook" placeholder="${s.wecom_webhook_set ? '已配置（' + esc(s.wecom_webhook_hint) + '），留空不修改' : 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxxxx'}"></div>
+            <div class="desc">企业微信群 → 添加群机器人，复制 Webhook 地址。</div>
+          </div>
+          <div class="chc-pane${chInit === 'dingtalk' ? '' : ' hidden'}" data-cc="dingtalk">
+            <div class="grid2">
+              <div class="field"><label>机器人 Webhook</label>
+                <input class="input" id="setDingWebhook" placeholder="${s.dingtalk_webhook_set ? '已配置（' + esc(s.dingtalk_webhook_hint) + '），留空不修改' : 'https://oapi.dingtalk.com/robot/send?access_token=xxxxxx'}"></div>
+              <div class="field"><label>加签密钥（可选）</label>
+                <input class="input" id="setDingSecret" type="password" placeholder="${s.dingtalk_secret_set ? '已设置，留空不修改' : 'SEC 开头；安全设置选「加签」时填'}"></div>
+            </div>
+            <div class="desc">钉钉群 → 自定义机器人，复制 Webhook 地址。</div>
+          </div>
+          <div class="chc-pane${chInit === 'ntfy' ? '' : ' hidden'}" data-cc="ntfy">
+            <div class="field"><label>主题地址</label>
+              <input class="input" id="setNtfyUrl" placeholder="${s.ntfy_url_set ? '已配置（' + esc(s.ntfy_url_hint) + '），留空不修改' : 'https://ntfy.sh/你的topic'}"></div>
+            <div class="desc">手机 App 订阅同一 topic，填完整主题地址。</div>
+          </div>
+          <div class="chc-pane${chInit === 'gotify' ? '' : ' hidden'}" data-cc="gotify">
+            <div class="field"><label>推送地址（含 token）</label>
+              <input class="input" id="setGotifyUrl" placeholder="${s.gotify_url_set ? '已配置（' + esc(s.gotify_url_hint) + '），留空不修改' : 'https://gotify.example.com/message?token=xxxxxx'}"></div>
+            <div class="desc">Gotify → Apps，复制带 token 的推送地址。</div>
+          </div>
+          <div class="chc-pane${chInit === 'bark' ? '' : ' hidden'}" data-cc="bark">
+            <div class="grid2">
+              <div class="field"><label>服务器</label>
+                <input class="input" id="setBarkServer" value="${esc(s.bark_server || 'https://api.day.app')}" placeholder="https://api.day.app"></div>
+              <div class="field"><label>Device Key</label>
+                <input class="input" id="setBarkKey" type="password" placeholder="${s.bark_key_set ? '已配置（' + esc(s.bark_key_hint) + '），留空不修改' : '打开 Bark App，复制推送 URL 末段那串'}"></div>
+            </div>
+            <div class="desc">Bark App 复制推送 URL 里的 key；正文自动降级纯文本。</div>
+          </div>
+          <div class="desc">勾选 = 启用该渠道，可多选同推；点选项文字切换配置。<button class="btn tiny danger" id="btnChClear" data-nclear="${chInit}" ${CH_CFG[chInit] ? '' : 'hidden'}>清除当前渠道配置</button></div>
+        </div>
+        <div class="nt-block nt-common">
+          <div class="nt-head"><span class="nt-title">通知内容（所有渠道共用）</span></div>
+          <div class="grid2">
           <div class="field"><label>控制台地址</label>
             <input class="input" id="setBaseUrl" value="${esc(s.public_base_url || '')}" placeholder="http://192.168.1.10:39988">
-            <div class="desc">消息里按钮指向它；留空则只发文字</div></div>
-        </div>
-        <label class="switch"><input type="checkbox" id="setNotifyErr" ${s.notify_on_error === '1' ? 'checked' : ''}>检查失败时也推送（避免静默失效）</label>
-        <div class="field" style="margin-top:14px"><label>标题</label>
-          <input class="input" id="setNotifyTpl" value="${esc(s.notify_title_template || '')}" placeholder="{project} 版本{tag} 已发布">
-          <div class="chips" style="margin-top:8px" data-for="setNotifyTpl">
-            <span class="chip act" data-tpl="{project}">项目名</span>
-            <span class="chip act" data-tpl="{tag}">版本号</span>
-            <span class="chip act" data-tpl="{size}">大小</span>
-            <span class="chip act" data-tpl="{date}">发布时间</span>
-            <span class="chip act" data-tpl="{files}">文件名</span>
-            <span class="chip act" data-tpl="{count}">文件数</span>
-            <span class="chip act" data-tpl="{repo}">仓库</span>
+            <div class="desc">消息里按钮与跳转链接指向它；留空则只发文字</div></div>
           </div>
-          <div class="desc">卡片最上面那行，纯文本、不吃 Markdown，太长了会被截断，所以只放短信息。留空则用「项目名 有新包」。</div>
-        </div>
-        <div class="field" style="margin-top:14px"><label>内容</label>
-          <textarea class="input tpl-area" id="setNotifyBody" rows="5" placeholder="**更新日志**&#10;{changelog}">${esc(s.notify_body_template || '')}</textarea>
-          <div class="chips" style="margin-top:8px" data-for="setNotifyBody">
-            <span class="chip act" data-tpl="{project}">项目名</span>
-            <span class="chip act" data-tpl="{tag}">版本号</span>
-            <span class="chip act" data-tpl="{size}">大小</span>
-            <span class="chip act" data-tpl="{date}">发布时间</span>
-            <span class="chip act" data-tpl="{files}">文件名</span>
-            <span class="chip act" data-tpl="{count}">文件数</span>
-            <span class="chip act" data-tpl="{repo}">仓库</span>
-            <span class="chip act" data-tpl="{changelog}">更新日志</span>
+          <label class="switch"><input type="checkbox" id="setNotifyErr" ${s.notify_on_error === '1' ? 'checked' : ''}>检查失败时也推送（避免静默失效）</label>
+          <div class="field" style="margin-top:14px"><label>标题</label>
+            <input class="input" id="setNotifyTpl" value="${esc(s.notify_title_template || '')}" placeholder="{project} 版本{tag} 已发布">
+            <div class="chips" style="margin-top:8px" data-for="setNotifyTpl">
+              <span class="chip act" data-tpl="{project}">项目名</span>
+              <span class="chip act" data-tpl="{tag}">版本号</span>
+              <span class="chip act" data-tpl="{size}">大小</span>
+              <span class="chip act" data-tpl="{date}">发布时间</span>
+              <span class="chip act" data-tpl="{files}">文件名</span>
+              <span class="chip act" data-tpl="{count}">文件数</span>
+              <span class="chip act" data-tpl="{repo}">仓库</span>
+            </div>
+            <div class="desc">卡片最上面那行，纯文本、不吃 Markdown，太长了会被截断，所以只放短信息。留空则用「项目名 有新包」。钉钉关键词校验时把关键词对准这里。</div>
           </div>
-          <div class="desc">支持 Markdown 与换行，占位符任你拼。留空则这条通知只有标题，不带任何正文。</div>
+          <div class="field" style="margin-top:14px"><label>内容与效果</label>
+            <div class="tpl-preview" style="padding:10px 12px"><div id="tplTitleLine" style="font-weight:600;color:var(--text)"></div><div style="opacity:.3;margin:4px 0 8px">──────</div><textarea class="input tpl-area tpl-edit" id="setNotifyBody" rows="4" placeholder="直接在这里输入通知正文，支持 Markdown；留空则这条通知只有标题"></textarea></div>
+            <div class="chips" style="margin-top:8px" data-for="setNotifyBody">
+              <span class="chip act" data-tpl="{project}">项目名</span>
+              <span class="chip act" data-tpl="{tag}">版本号</span>
+              <span class="chip act" data-tpl="{size}">大小</span>
+              <span class="chip act" data-tpl="{date}">发布时间</span>
+              <span class="chip act" data-tpl="{files}">文件名</span>
+              <span class="chip act" data-tpl="{count}">文件数</span>
+              <span class="chip act" data-tpl="{repo}">仓库</span>
+              <span class="chip act" data-tpl="{changelog}">更新日志</span>
+            </div>
+            <div class="desc">框里是假数据效果，直接编辑，保存时自动换回 {占位符}；点标签插入占位符。</div>
+          </div>
+          <div class="desc">新版本下载完成后自动推送；多渠道会各推一份。</div>
         </div>
-        <div class="field"><label>推送效果</label>
-          <div class="tpl-preview" id="tplPreview"></div>
-          <div class="desc">实时预览，用的是假数据。上面一段是标题，下面一段是正文。</div>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button class="btn small" id="btnTestNotify">发送测试消息</button>
-          ${s.feishu_webhook_set ? '<button class="btn small danger" id="btnClearFeishu">移除 Webhook</button>' : ''}
-        </div>
-        <div class="desc">推送时机：检查到新版本并下载完成后自动推一次；同一批多个版本合并成一条卡片。</div>
       </div></div>
 
-    <div class="panel"><div class="panel-head"><h2>访问安全</h2></div>
+    <div class="panel span-full"><div class="panel-head"><h2>访问安全</h2></div>
       <div class="panel-body form">
+        <div class="grid2">
         <div class="field"><label>访问令牌</label>
           <input class="input" id="setAccess" type="password" placeholder="${s.access_token_set ? '已设置，留空则不修改' : '留空表示不鉴权'}">
           <div class="desc">设置后打开面板需输入令牌，直链下载同样受保护。局域网自用可留空。</div></div>
@@ -1630,6 +1718,7 @@ function renderSettings() {
             <option value="168"${authHours === 168 ? ' selected' : ''}>7 天</option>
           </select>
           <div class="desc">在面板输入过令牌后，该浏览器在此期间访问和下载都不再询问；到期后打开面板会重新弹出令牌输入框。注意：带令牌参数的直链不受有效期限制。</div></div>
+        </div>
         <label class="switch"><input type="checkbox" id="setLanGuard" ${s.lan_guard === '0' ? '' : 'checked'}>非局域网访问时弹警示条（提醒确认令牌与 HTTPS，局域网访问不受打扰）</label>
         ${s.access_token_set ? '<button class="btn small danger" id="btnClearAccess" style="align-self:flex-start">清除访问令牌</button>' : ''}
       </div></div>`;
@@ -1686,33 +1775,28 @@ function renderSettings() {
   });
   syncChannel();
 
-  // 通知模板：标题 + 正文两个框，各自插入占位符、共用一套实时预览
+  // 通知模板：标题一个框，正文直接在「内容与效果」预览框里编辑（假数据展示，保存时换回占位符）
   const tplInput = $('#setNotifyTpl');
   const bodyInput = $('#setNotifyBody');
-  const fakeNotes = '- 修复下载失败\n- 新增版本记录';
-  const tplSample = {
-    project: 'v2rayNG', repo: '2dust/v2rayNG', tag: '2.3.15',
-    size: '24.7 MB', date: '2026-11-28 20:34', count: '1',
-    files: 'v2rayNG_2.3.15-fdroid_arm64-v8a.apk',
-  };
   // 把占位符换成假数据；正文额外把字面 \n 当换行，和后端 render_body 保持一致
   const fillTpl = (raw, multiline) => {
     let out = String(raw || '');
-    Object.keys(tplSample).forEach(k => { out = out.split('{' + k + '}').join(tplSample[k]); });
-    out = out.split('{changelog}').join(fakeNotes);
+    Object.keys(TPL_SAMPLE).forEach(k => { out = out.split('{' + k + '}').join(TPL_SAMPLE[k]); });
+    out = out.split('{changelog}').join(FAKE_NOTES);
     if (multiline) out = out.split('\\n').join('\n');
     return out;
   };
+  // 正文框里放的是假数据效果，编辑后保存时由 unfillTpl 换回模板
+  bodyInput.value = fillTpl(s.notify_body_template || '', true).replace(/^\n+|\n+$/g, '');
   const syncTplPreview = () => {
     // 标题：后端只取第一条非空行，且不认 Markdown
     const rawTitle = (tplInput.value || '{project} {tag} 已发布').replace(/\{changelog\}/g, ' ');
     const title = fillTpl(rawTitle, false).split('\n')
       .map(ln => ln.replace(/\s+/g, ' ').trim()).find(Boolean) || '（项目名）有新包';
-    const body = fillTpl(bodyInput.value, true).replace(/^\n+|\n+$/g, '');
-    $('#tplPreview').textContent = body ? `${title}\n──────\n${body}` : `${title}\n──────\n（只有标题，无正文）`;
+    $('#tplTitleLine').textContent = title;
   };
   tplInput.addEventListener('input', () => { syncTplPreview(); settingsDirty = true; });
-  bodyInput.addEventListener('input', () => { syncTplPreview(); settingsDirty = true; });
+  bodyInput.addEventListener('input', () => { settingsDirty = true; });   // 正文框本身就是编辑区，无需重渲染
   // 两个框各有自己的占位符标签，插到对应的光标位置
   $$('#settingsGrid .chip[data-tpl]').forEach(ch => ch.addEventListener('click', () => {
     const target = $('#' + ch.parentElement.dataset.for);
@@ -1734,13 +1818,73 @@ function renderSettings() {
   $('#settingsGrid').appendChild(btn);
   $('#btnSaveSettings').addEventListener('click', saveSettings);
   $('#btnTestProxy').addEventListener('click', testProxy);
-  $('#btnTestNotify').addEventListener('click', testNotify);
-  if ($('#btnClearFeishu')) $('#btnClearFeishu').addEventListener('click', async () => {
-    try {
-      await api('/settings', { method: 'POST', body: JSON.stringify({ clear_feishu_webhook: true, clear_feishu_secret: true }) });
-      toast('已移除飞书机器人，不再推送', 'ok'); refresh(); renderSettings();
-    } catch (e) { toast(e.message, 'err'); }
+  $$('#settingsGrid [data-ntest]').forEach(b => b.addEventListener('click', () => testChannel(b.dataset.ntest)));
+  // 渠道统一下拉：菜单里每个选项 = 勾选框（启用该渠道）+ 名称（点它切换到该渠道的配置）
+  const chMenu = $('#chselMenu');
+  const syncChPane = () => {
+    $$('#settingsGrid .chc-pane').forEach(p => p.classList.toggle('hidden', p.dataset.cc !== CH_CUR));
+    $('#chselCur').textContent = CH_NAME[CH_CUR] || CH_CUR;
+    $('#chSelOn').checked = !!(CH_ON && CH_ON[CH_CUR]);
+    const tb = $('#settingsGrid [data-ntest]');
+    if (tb) tb.dataset.ntest = CH_CUR;
+    const cb = $('#btnChClear');
+    if (cb) { cb.dataset.nclear = CH_CUR; cb.hidden = !(CH_CFG && CH_CFG[CH_CUR]); }
+    $$('#chselMenu .chsel-item').forEach(it => {
+      it.classList.toggle('active', it.dataset.sel === CH_CUR);
+      const c = it.querySelector('input[data-en]');
+      if (c) c.checked = !!(CH_ON && CH_ON[c.dataset.en]);
+      const tag = it.querySelector('.chsel-on');
+      if (tag) tag.classList.toggle('hidden', !(CH_ON && CH_ON[it.dataset.sel]));
+    });
+  };
+  $('#chselBtn').addEventListener('click', (e) => { e.stopPropagation(); chMenu.classList.toggle('hidden'); });
+  if (window._chselDocHandler) document.removeEventListener('click', window._chselDocHandler);
+  window._chselDocHandler = (e) => {
+    const m = $('#chselMenu');
+    if (m && !m.classList.contains('hidden') && !m.contains(e.target) && !$('#chselBtn').contains(e.target)) m.classList.add('hidden');
+  };
+  document.addEventListener('click', window._chselDocHandler);
+  $$('#chselMenu .chsel-item').forEach(it => {
+    it.addEventListener('click', (e) => {
+      if (e.target.tagName === 'INPUT') return;   // 勾选框走自己的 change，不当作选中
+      CH_CUR = it.dataset.sel;
+      syncChPane();
+      chMenu.classList.add('hidden');
+    });
   });
+  $$('#chselMenu input[data-en]').forEach(c => {
+    c.addEventListener('change', () => {
+      CH_ON[c.dataset.en] = c.checked;
+      if (c.dataset.en === CH_CUR) $('#chSelOn').checked = c.checked;
+      const tag = c.closest('.chsel-item').querySelector('.chsel-on');
+      if (tag) tag.classList.toggle('hidden', !c.checked);
+      settingsDirty = true;
+    });
+  });
+  // 头部开关 = 启用当前选中的渠道，与菜单勾选框双向同步
+  $('#chSelOn').addEventListener('change', () => {
+    CH_ON[CH_CUR] = $('#chSelOn').checked;
+    const mc = chMenu.querySelector('input[data-en="' + CH_CUR + '"]');
+    if (mc) mc.checked = $('#chSelOn').checked;
+    const tag = mc && mc.closest('.chsel-item').querySelector('.chsel-on');
+    if (tag) tag.classList.toggle('hidden', !$('#chSelOn').checked);
+    settingsDirty = true;
+  });
+  syncChPane();
+  $$('#settingsGrid [data-nclear]').forEach(b => b.addEventListener('click', async () => {
+    const ch = b.dataset.nclear;
+    if (!confirm('确定清除「' + (NTEST_LABEL[ch] || ch) + '」渠道的配置？清除后将不再推送。')) return;
+    const clears = { feishu: { clear_feishu_webhook: true, clear_feishu_secret: true },
+      dingtalk: { clear_dingtalk_webhook: true, clear_dingtalk_secret: true },
+      wecom: { clear_wecom_webhook: true },
+      ntfy: { clear_ntfy_url: true },
+      gotify: { clear_gotify_url: true },
+      bark: { clear_bark_key: true } };
+    try {
+      await api('/settings', { method: 'POST', body: JSON.stringify(clears[ch] || {}) });
+      toast('已清除「' + (NTEST_LABEL[ch] || ch) + '」渠道配置', 'ok'); refresh(); renderSettings();
+    } catch (e) { toast(e.message, 'err'); }
+  }));
   if ($('#btnClearAccess')) $('#btnClearAccess').addEventListener('click', async () => {
     try { await api('/settings', { method: 'POST', body: JSON.stringify({ clear_access_token: true }) }); toast('访问令牌已清除', 'ok'); refresh(); renderSettings(); }
     catch (e) { toast(e.message, 'err'); }
@@ -1770,21 +1914,33 @@ async function testMirror() {
   b.textContent = '测试';
 }
 
-async function testNotify() {
-  const b = $('#btnTestNotify');
+const NTEST_LABEL = { feishu: '飞书', wecom: '企业微信', dingtalk: '钉钉', ntfy: 'ntfy', gotify: 'Gotify', bark: 'Bark' };
+
+async function testChannel(ch) {
+  const b = document.querySelector(`[data-ntest="${ch}"]`);
   b.disabled = true; b.textContent = '发送中…';
+  const payload = { channel: ch, public_base_url: $('#setBaseUrl').value };
+  if (ch === 'feishu') {
+    payload.feishu_webhook = $('#setFeishu').value;
+    payload.feishu_secret = $('#setFeishuSecret').value;
+  } else if (ch === 'dingtalk') {
+    payload.dingtalk_webhook = $('#setDingWebhook').value;
+    payload.dingtalk_secret = $('#setDingSecret').value;
+  } else if (ch === 'wecom') {
+    payload.wecom_webhook = $('#setWecomWebhook').value;
+  } else if (ch === 'ntfy') {
+    payload.ntfy_url = $('#setNtfyUrl').value;
+  } else if (ch === 'gotify') {
+    payload.gotify_url = $('#setGotifyUrl').value;
+  } else if (ch === 'bark') {
+    payload.bark_server = $('#setBarkServer').value;
+    payload.bark_key = $('#setBarkKey').value;
+  }
   try {
-    const r = await api('/notify/test', {
-      method: 'POST',
-      body: JSON.stringify({
-        feishu_webhook: $('#setFeishu').value,
-        feishu_secret: $('#setFeishuSecret').value,
-        public_base_url: $('#setBaseUrl').value,
-      }),
-    });
-    toast(r.ok ? `测试消息已发送 · ${r.ms}ms` : '发送失败：' + (r.error || '未知错误'), r.ok ? 'ok' : 'err');
+    const r = await api('/notify/test', { method: 'POST', body: JSON.stringify(payload) });
+    toast(r.ok ? `${NTEST_LABEL[ch] || ch} 测试消息已发送 · ${r.ms}ms` : `${NTEST_LABEL[ch] || ch} 发送失败：` + (r.error || '未知错误'), r.ok ? 'ok' : 'err');
   } catch (e) { toast(e.message, 'err'); }
-  b.disabled = false; b.textContent = '发送测试消息';
+  b.disabled = false; b.textContent = '测试';
 }
 
 async function saveSettings() {
@@ -1800,17 +1956,28 @@ async function saveSettings() {
     download_root: $('#setDownloadRoot').value.trim(),
     public_base_url: $('#setBaseUrl').value,
     notify_on_error: $('#setNotifyErr').checked ? '1' : '0',
-    notify_body_template: ($('#setNotifyBody') || {}).value || '',
+    notify_body_template: unfillTpl(($('#setNotifyBody') || {}).value || '').replace(/^\n+|\n+$/g, ''),
     lan_guard: $('#setLanGuard') && $('#setLanGuard').checked ? '1' : '0',
     mirror_prefixes: $('#setMirrorPrefixes').value,
     notify_title_template: $('#setNotifyTpl').value,
     log_max_mb: $('#setLogMb').value,
     log_max_days: $('#setLogDays').value,
   };
-  if ($('#setAuthHours')) body.auth_session_hours = $('#setAuthHours').value;
-  if ($('#setGHToken').value) body.github_token = $('#setGHToken').value;
+  // ---- 通知渠道：统一下拉卡，启用状态全部来自 CH_ON 快照（菜单勾选实时更新） ----
+  CH_LIST.forEach(t => {
+    body['ch_' + t + '_enabled'] = (CH_ON && CH_ON[t]) ? '1' : '0';
+  });
   if ($('#setFeishu').value) body.feishu_webhook = $('#setFeishu').value;
   if ($('#setFeishuSecret').value) body.feishu_secret = $('#setFeishuSecret').value;
+  if ($('#setWecomWebhook').value) body.wecom_webhook = $('#setWecomWebhook').value;
+  if ($('#setDingWebhook').value) body.dingtalk_webhook = $('#setDingWebhook').value;
+  if ($('#setDingSecret').value) body.dingtalk_secret = $('#setDingSecret').value;
+  if ($('#setNtfyUrl').value) body.ntfy_url = $('#setNtfyUrl').value;
+  if ($('#setGotifyUrl').value) body.gotify_url = $('#setGotifyUrl').value;
+  if ($('#setBarkServer')) body.bark_server = $('#setBarkServer').value.trim();
+  if ($('#setBarkKey').value) body.bark_key = $('#setBarkKey').value;
+  if ($('#setAuthHours')) body.auth_session_hours = $('#setAuthHours').value;
+  if ($('#setGHToken').value) body.github_token = $('#setGHToken').value;
   if ($('#setAccess').value) body.access_token = $('#setAccess').value;
   try {
     const r = await api('/settings', { method: 'POST', body: JSON.stringify(body) });
