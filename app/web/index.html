@@ -28,8 +28,8 @@
 
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GhubFreeBox · Release 追踪</title>
-<link rel="stylesheet" href="style.css?v=1.0.3">
-<link rel="icon" href="icon.png?v=1.0.3" type="image/png">
+<link rel="stylesheet" href="style.css?v=1.0.4">
+<link rel="icon" href="icon.png?v=1.0.4" type="image/png">
 </head>
 <body>
 <header class="mtop" id="mtop">
@@ -43,12 +43,12 @@
 <div class="app">
   <aside class="sidebar">
     <div class="brand">
-      <img class="brand-logo" src="icon.png?v=1.0.3" alt="GhubFreeBox">
+      <img class="brand-logo" src="icon.png?v=1.0.4" alt="GhubFreeBox">
       <div class="brand-txt">
         <div class="brand-name">GhubFreeBox</div>
         <div class="brand-sub">Release 追踪中继</div>
       </div>
-      <span class="brand-ver" id="verText">v1.0.3</span>
+      <span class="brand-ver" id="verText">v1.0.4</span>
     </div>
 
     <nav class="nav" id="nav">
@@ -222,7 +222,6 @@
       <div class="panel">
         <div class="panel-head"><h2>备份与恢复</h2><span class="hint">换设备、重装时用</span></div>
         <div class="panel-body form">
-          <div class="backup-notice"><b>升级 / 重装前建议先导出备份</b><br>飞牛卸载应用只移除程序，设置、项目和访问令牌会留在数据目录里，重装后自动接着用；Docker 版重建容器若没挂载持久卷，库会丢。导出一次 zip 只要几秒，恢复后原样回来。</div>
           <div class="desc">备份是一个 zip，包含配置、项目、版本与产物记录，<b>不含已下载的文件</b>。恢复会覆盖当前数据并自动重启服务，旧库会留一份 <code>app.db.before-restore.*</code>。</div>
           <div class="row-wrap" style="margin-top:10px">
             <button class="btn ghost" id="btnBackup">导出备份</button>
@@ -230,13 +229,6 @@
             <input type="file" id="restoreFile" accept=".zip,application/zip" class="hidden">
           </div>
           <div class="desc warn">库里存着 GitHub Token、飞书 Webhook 和访问令牌，备份文件请当作密码一样保管。</div>
-          <div class="data-purge">
-            <div class="data-purge-head">想彻底删掉数据？</div>
-            <div class="data-purge-body">卸载不会删数据。要清空就手动删掉这个目录（删前先在应用中心「停用」应用）：</div>
-            <code class="data-purge-path" id="dataDirPath">/fpk安装所在盘符/@appdata/ghubfreebox</code>
-            <div class="data-purge-hint hidden" id="dataDirHint">「fpk安装所在盘符」按你的实际安装位置替换，一般是 <code>/vol1</code> 至 <code>/vol9</code> 之一。</div>
-            <div class="data-purge-body">里面是 <code>app.db</code>（设置、项目、令牌）和 <code>downloads</code>（已下载文件）。删掉即彻底重置，重装也不会再恢复；Docker 版删掉挂载卷里的同名目录即可。</div>
-          </div>
         </div>
       </div>
       <div class="panel danger-panel">
@@ -250,11 +242,11 @@
 
     <section class="view hidden" id="view-about">
       <div class="about-card">
-        <div class="about-logo"><img src="icon.png?v=1.0.3" alt="GhubFreeBox"></div>
+        <div class="about-logo"><img src="icon.png?v=1.0.4" alt="GhubFreeBox"></div>
         <h2 class="about-name">GhubFreeBox</h2>
         <p class="about-tagline">轻量 Release 追踪 · Python + SQLite</p>
         <div class="about-vers">
-          <div class="about-ver"><span>当前版本</span><b id="aboutCurrent">v1.0.3</b></div>
+          <div class="about-ver"><span>当前版本</span><b id="aboutCurrent">v1.0.4</b></div>
           <div class="about-ver"><span>技术栈</span><b>Python 3 · 零依赖</b></div>
         </div>
         <div class="about-actions">
@@ -287,6 +279,6 @@
 
 <div class="toasts" id="toasts"></div>
 
-<script src="app.js?v=1.0.3"></script>
+<script src="app.js?v=1.0.4"></script>
 </body>
 </html>
