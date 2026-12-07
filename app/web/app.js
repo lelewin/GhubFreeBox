@@ -220,8 +220,15 @@ $('#statGrid').addEventListener('click', e => {
   else if (go === 'setClean') focusSetting('setClean');
   else switchView(go);
 });
-// 概览「最近更新」：箭头 / 版本号点击下载到本地
+// 概览「最近更新」：版本号点击看更新日志，箭头点击下载到本地
 $('#updateList').addEventListener('click', e => {
+  const logEl = e.target.closest('[data-log-rel]');
+  if (logEl) {
+    e.preventDefault();
+    const u = (S.state.updates || []).find(x => x.release_id === +logEl.dataset.logRel);
+    if (u) openReleaseLog(u);
+    return;
+  }
   const el = e.target.closest('[data-dl-rel]');
   if (!el) return;
   e.preventDefault();
@@ -369,7 +376,7 @@ function renderOverview() {
     $('#updateList').innerHTML = ups.length ? ups.map(u => {
       const mon = u.mode === 'monitor';
       const as = u.assets || [];
-      // 已有落盘产物：箭头与版本号都可点，下载到本地
+      // 箭头下载到本地；版本号点击查看该版本更新日志
       const dl = as.length ? `data-dl-rel="${u.release_id}" data-dl-pid="${u.project_id}"` : '';
       const ic = mon
         ? `<div class="run-ic run" title="仅推通知（文件不落盘）">!</div>`
@@ -380,7 +387,7 @@ function renderOverview() {
         ${ic}
         <div class="run-main">
           <div class="run-top"><span class="run-name">${esc(u.project_name || '未知项目')}</span>
-            <span class="ver-tag ${as.length ? 'ver-tag-link' : ''}" ${dl}>${esc(u.tag || '—')}</span>
+            <span class="ver-tag ver-tag-link" data-log-rel="${u.release_id}" title="查看该版本更新日志">${esc(u.tag || '—')}</span>
             <span class="run-time">${fmtFull(u.published_at)}</span></div>
           <div class="run-msg">${esc(u.name || u.repo || '')}${mon ? ' · 仅推通知（文件不落盘）' : ''}</div>
         </div></div>`;
@@ -1011,6 +1018,25 @@ async function openProjectChangelog(p) {
       });
     }
   });
+}
+
+// 概览版本标签：只展示当前这条 Release 的更新说明
+function openReleaseLog(u) {
+  if (!u) return;
+  let body = (u.body || '').trim();
+  const lines = body.split('\n');
+  const first = (lines[0] || '').trim().replace(/^#+\s*/, '');
+  if (lines.length > 1 && /^v?\d+(\.\d+)*$/i.test(first) && normTag(first) === normTag(u.tag)) {
+    body = lines.slice(1).join('\n').trim();
+  }
+  openModal('版本日志 · ' + (u.project_name || '项目') + ' ' + (u.tag || ''),
+    `<div class="plg-group latest plg-single">
+      <div class="plg-head"><span class="plg-tag">${esc(u.tag || '—')}</span>
+        <span class="plg-time">${fmtTime(u.published_at)}</span></div>
+      <div class="plg-body">${body ? mdLite(body) : '<p class="plg-none">（此版本没有更新说明）</p>'}</div>
+    </div>`,
+    '<button class="btn ghost" data-x-cancel>关闭</button>', true);
+  $('#modalFoot').querySelector('[data-x-cancel]').onclick = closeModal;
 }
 
 async function openProjectFiles(pid) {

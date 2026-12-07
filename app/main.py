@@ -42,7 +42,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "GhubFreeBox"
-VERSION = "1.0.4"
+VERSION = "1.0.5"
 UA = "%s/%s" % (APP_NAME, VERSION)
 
 # 项目运行方式：track 自动下载并通知 / silent 自动下载但不通知 /
@@ -2710,7 +2710,7 @@ def state_payload(remote=False, https=False):
     track = [p for p in projects if p["mode"] != "once"]
     # 概览「最近更新」：直接按 GitHub 的发布时间倒序，最新的版本排最上面
     updates = q(
-        "SELECT r.id AS release_id, r.project_id, r.tag, r.name, r.published_at, r.html_url,"
+        "SELECT r.id AS release_id, r.project_id, r.tag, r.name, r.published_at, r.html_url, r.body,"
         " p.name AS project_name, p.repo AS repo, COALESCE(p.mode,'track') AS mode"
         " FROM releases r JOIN projects p ON p.id=r.project_id"
         " ORDER BY COALESCE(r.published_at,0) DESC, r.id DESC LIMIT 100")

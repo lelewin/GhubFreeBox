@@ -839,7 +839,7 @@ html[data-theme="light"] .lw-btn{color:#b45309;border-color:rgba(180,83,9,.5)}
 .plg-cur{font-size:11px}
 .plg-time{font-size:11px;color:var(--muted-2);flex:none}
 .plg-body{position:relative;max-height:58px;overflow:hidden}
-.plg-group.open .plg-body{max-height:none}
+.plg-group.open .plg-body,.plg-single .plg-body{max-height:none}
 .plg-group.can-open:not(.open) .plg-body::after{
   content:"";position:absolute;left:0;right:0;bottom:0;height:24px;
   background:linear-gradient(transparent,var(--panel-2));
