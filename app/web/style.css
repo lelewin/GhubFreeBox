@@ -453,6 +453,8 @@ svg.line-ic{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;
   font-size:12px;color:var(--text);font-weight:550;margin-top:4px;padding-top:12px;
   border-top:1px dashed var(--line);
 }
+/* 合并后的设置大卡：第一个小节不画分隔线 */
+.panel-body .sub-head:first-child{border-top:none;padding-top:0;margin-top:0}
 .input{
   height:36px;background:var(--sunken);border:1px solid var(--line);border-radius:9px;padding:0 11px;
   font-size:13px;outline:none;transition:.15s;width:100%;color:var(--text);
@@ -622,7 +624,8 @@ html[data-theme="light"] .file-name mark.hl{
 .mtop-sub{margin-left:auto;font-size:12px;color:var(--muted-2)}
 .drawer-mask{position:fixed;inset:0;background:rgba(0,0,0,.48);z-index:75}
 
-.ch-seg{width:100%}
+/* 分段三选一：PC 上不再铺满整行（手机端依旧占满可用宽度） */
+.ch-seg{width:100%;max-width:380px}
 .ch-seg button{flex:1;padding:8px 10px;font-size:13px;text-align:center}
 .desc.warn{color:var(--amber)}
 .backup-notice{

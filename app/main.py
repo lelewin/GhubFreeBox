@@ -42,7 +42,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "GhubFreeBox"
-VERSION = "1.0.5"
+VERSION = "1.0.6"
 UA = "%s/%s" % (APP_NAME, VERSION)
 
 # 项目运行方式：track 自动下载并通知 / silent 自动下载但不通知 /
@@ -3549,8 +3549,13 @@ class Handler(BaseHTTPRequestHandler):
             except ProxyError as e:
                 return self.send_error_json(400, str(e))
         old_root = settings()["download_root"]
-        if "download_root" in body:
+        if body.get("download_root_reset"):
+            # 显式「恢复默认目录」：清掉手动标记，回落到应用数据目录的 downloads
+            patch["download_root"] = ""
+            patch["download_root_manual"] = "0"
+        elif "download_root" in body:
             v = str(body.get("download_root") or "").strip()
+            # 留空＝不修改（与传输助手的存储目录一致），只有填了新路径才切换搬移
             if v:
                 if not os.path.isabs(v):
                     return self.send_error_json(400, "下载目录请填绝对路径")
@@ -3563,9 +3568,6 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_error_json(400, "无法创建或使用目录：%s" % e)
                 patch["download_root"] = v
                 patch["download_root_manual"] = "1"
-            else:
-                patch["download_root"] = ""
-                patch["download_root_manual"] = "0"
         old_layout = storage_layout()
         set_settings(patch)
         moved = 0

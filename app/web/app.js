@@ -1544,8 +1544,9 @@ function renderSettings() {
   const chInit = CH_LIST.find(t => CH_ON[t] && CH_CFG[t]) || CH_LIST.find(t => CH_CFG[t]) || 'feishu';
   CH_CUR = chInit;
   $('#settingsGrid').innerHTML = `
-    <div class="panel"><div class="panel-head"><h2>下载通道</h2><span class="hint">三选一</span></div>
+    <div class="panel span-full"><div class="panel-head"><h2>偏好设置</h2><span class="hint">改动后在底部统一保存</span></div>
       <div class="panel-body form">
+        <div class="sub-head">下载通道 <span class="hint">三选一</span></div>
         <div class="field">
           <div class="seg ch-seg" id="setChannel">
             <button data-ch="direct">直连</button>
@@ -1580,10 +1581,7 @@ function renderSettings() {
           </div>
           <div class="desc">未登录时 GitHub API 每小时仅 60 次；项目多或间隔短时建议填写。</div>
         </div>
-      </div></div>
-
-    <div class="panel"><div class="panel-head"><h2>调度与留存</h2></div>
-      <div class="panel-body form">
+        <div class="sub-head">调度与留存</div>
         <div class="grid2">
           <div class="field"><label>轮询间隔（小时）</label>
             <input class="input" id="setPoll" type="number" min="0.1" step="0.5" value="${esc(s.poll_interval_hours)}">
@@ -1598,8 +1596,11 @@ function renderSettings() {
             <input class="input" id="setConc" type="number" min="1" max="8" step="1" value="${esc(s.max_concurrent)}">
             <div class="desc">同时检查/下载的项目数量</div></div>
           <div class="field span2"><label>下载目录</label>
-            <input class="input" id="setDownloadRoot" value="${esc(s.download_root)}" spellcheck="false" placeholder="留空则存到应用数据目录的 downloads（不是程序安装目录）">
-            <div class="desc">留空时默认存到应用数据目录下的 <code>downloads</code>（比如 <code>/fpk安装所在盘/@appdata/ghubfreebox/downloads</code>，Docker 版为容器内 <code>/downloads</code>）。想改到别处，先建好目录并在「应用设置→ 访问权限」授予应用读写权限，再在此填绝对路径（如 <code>/vol1/1000/下载</code>，Docker 版填容器内路径）。保存后已下载文件会一起搬过去；清空本框保存则恢复默认目录。</div></div>
+            <div class="inline">
+              <input class="input" id="setDownloadRoot" value="" spellcheck="false" placeholder="当前保存在：${esc(s.download_root)}">
+              <button class="btn ghost" id="btnResetDlRoot" type="button" ${s.download_root_manual === '1' ? '' : 'hidden'}>恢复默认</button>
+            </div>
+            <div class="desc">灰字就是现在实际保存的位置，<b>留空＝不修改</b>，直接保存即可。要换到别的盘或共享文件夹，填新的绝对路径再保存，已下载文件会整体搬过去（需先在「应用设置→ 访问权限」给应用读写权限，Docker 版填容器内路径）。想回到默认目录点「恢复默认」。</div></div>
         </div>
         <div class="grid2">
           <div class="field"><label>文件存放方式</label>
@@ -1621,10 +1622,7 @@ function renderSettings() {
             <input class="input" id="setLogDays" type="number" min="0" step="1" value="${esc(s.log_max_days)}">
             <div class="desc">按时间裁剪，填 0 表示不限；两项谁先到按谁裁</div></div>
         </div>
-      </div></div>
-
-    <div class="panel span-full"><div class="panel-head"><h2>通知 · 推送渠道</h2><span class="hint">多开多推，互不影响</span></div>
-      <div class="panel-body form">
+        <div class="sub-head">通知 · 推送渠道 <span class="hint">多开多推，互不影响</span></div>
         <div class="nt-grid">
         <div class="nt-block">
           <div class="nt-head">
@@ -1726,10 +1724,7 @@ function renderSettings() {
           <div class="desc">新版本下载完成后自动推送；多渠道会各推一份。</div>
         </div>
         </div>
-      </div></div>
-
-    <div class="panel span-full"><div class="panel-head"><h2>访问安全</h2></div>
-      <div class="panel-body form">
+        <div class="sub-head">访问安全</div>
         <div class="grid2">
         <div class="field"><label>访问令牌</label>
           <input class="input" id="setAccess" type="password" placeholder="${s.access_token_set ? '已设置，留空则不修改' : '留空表示不鉴权'}">
@@ -1768,6 +1763,16 @@ function renderSettings() {
   };
   layoutSel.addEventListener('change', () => { settingsDirty = true; syncLayoutPreview(); });
   syncLayoutPreview();
+  // 恢复默认下载目录：显式参数让后端回落到应用数据目录的 downloads，文件自动搬回
+  const rr = $('#btnResetDlRoot');
+  if (rr) rr.addEventListener('click', async () => {
+    try {
+      const r = await api('/settings', { method: 'POST', body: JSON.stringify({ download_root_reset: true }) });
+      toast(r && r.moved ? `已恢复默认目录，搬移 ${r.moved} 个文件` : '已恢复默认目录', 'ok');
+      settingsDirty = false;
+      await refresh(); renderSettings();
+    } catch (e) { toast(e.message, 'err'); }
+  });
   $('#settingsGrid').addEventListener('input', () => { settingsDirty = true; });
 
   // 下载加速：点预设往 textarea 里追加一行
@@ -1841,7 +1846,7 @@ function renderSettings() {
   const btn = document.createElement('div');
   btn.className = 'settings-foot';
   btn.innerHTML = '<button class="btn primary" id="btnSaveSettings">保存设置</button><span class="hint">保存后立即生效</span>';
-  $('#settingsGrid').appendChild(btn);
+  $('#settingsGrid .panel-body').appendChild(btn);
   $('#btnSaveSettings').addEventListener('click', saveSettings);
   $('#btnTestProxy').addEventListener('click', testProxy);
   $$('#settingsGrid [data-ntest]').forEach(b => b.addEventListener('click', () => testChannel(b.dataset.ntest)));
