@@ -1693,7 +1693,6 @@ function renderSettings() {
             <input class="input" id="setBaseUrl" value="${esc(s.public_base_url || '')}" placeholder="http://192.168.1.10:39988">
             <div class="desc">消息里按钮与跳转链接指向它；留空则只发文字</div></div>
           </div>
-          <label class="switch"><input type="checkbox" id="setNotifyErr" ${s.notify_on_error === '1' ? 'checked' : ''}>检查失败时也推送（避免静默失效）</label>
           <div class="field" style="margin-top:14px"><label>标题</label>
             <input class="input" id="setNotifyTpl" value="${esc(s.notify_title_template || '')}" placeholder="{project} 版本{tag} 已发布">
             <div class="chips" style="margin-top:8px" data-for="setNotifyTpl">
@@ -1986,7 +1985,6 @@ async function saveSettings() {
     storage_layout: $('#setLayout').value,
     download_root: $('#setDownloadRoot').value.trim(),
     public_base_url: $('#setBaseUrl').value,
-    notify_on_error: $('#setNotifyErr').checked ? '1' : '0',
     notify_body_template: unfillTpl(($('#setNotifyBody') || {}).value || '').replace(/^\n+|\n+$/g, ''),
     lan_guard: $('#setLanGuard') && $('#setLanGuard').checked ? '1' : '0',
     mirror_prefixes: $('#setMirrorPrefixes').value,

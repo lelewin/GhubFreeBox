@@ -18,6 +18,7 @@ import base64
 import fnmatch
 import hashlib
 import hmac
+import http.client
 import ipaddress
 import json
 import mimetypes
@@ -42,7 +43,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "GhubFreeBox"
-VERSION = "1.0.7"
+VERSION = "1.0.8"
 UA = "%s/%s" % (APP_NAME, VERSION)
 
 # 项目运行方式：track 自动下载并通知 / silent 自动下载但不通知 /
@@ -90,7 +91,6 @@ DEFAULT_SETTINGS = {
     "bark_server": "https://api.day.app",
     "bark_key": "",                     # Bark App 推送 URL 末段那串
     "public_base_url": "",
-    "notify_on_error": "1",
     "access_token": "",
     # 非局域网访问时在面板顶部弹警示条；局域网访问不受打扰
     "lan_guard": "1",
@@ -1283,21 +1283,42 @@ def probe_sources(origin, cfg, proxy, logf, headers=None):
 _PROBE_SPEEDS = {}
 
 
-def fetch_json(url, headers, proxy, timeout=30):
-    """返回 (status, payload, headers)。304 也会返回。"""
-    try:
-        resp = http_open(url, headers, proxy, timeout)
-        body = resp.read()
-        status = resp.status
-        hdrs = dict(resp.headers)
-    except urllib.error.HTTPError as e:
-        status = e.code
-        body = e.read() if e.fp else b""
-        hdrs = dict(e.headers or {})
-        if status == 304:
-            return 304, None, hdrs
-        snippet = body[:400].decode("utf-8", "replace")
-        raise RuntimeError("HTTP %s: %s" % (status, snippet))
+def fetch_json(url, headers, proxy, timeout=30, logf=None):
+    """返回 (status, payload, headers)。304 也会返回。
+
+    极空间 → api.github.com 偶发响应体截断（IncompleteRead），整段重试最多 2 次，
+    避免一次链路抖动就给项目打上「检查失败」并推通知。
+    """
+    for attempt in range(3):
+        try:
+            resp = http_open(url, headers, proxy, timeout)
+            try:
+                status = resp.status
+                hdrs = dict(resp.headers)
+                body = resp.read()
+            finally:
+                try:
+                    resp.close()
+                except Exception:
+                    pass
+            if status == 304:
+                return 304, None, hdrs
+            break
+        except urllib.error.HTTPError as e:
+            status = e.code
+            body = e.read() if e.fp else b""
+            hdrs = dict(e.headers or {})
+            if status == 304:
+                return 304, None, hdrs
+            snippet = body[:400].decode("utf-8", "replace")
+            raise RuntimeError("HTTP %s: %s" % (status, snippet))
+        except http.client.IncompleteRead as e:
+            if attempt < 2:
+                if logf:
+                    logf("接口读取中断（%s），重试 %d/2" % (str(e)[:80], attempt + 1))
+                time.sleep(0.5 * (attempt + 1))
+                continue
+            raise RuntimeError("接口读取中断，重试 2 次仍失败：%s" % str(e)[:120])
     try:
         return status, json.loads(body.decode("utf-8")), hdrs
     except Exception:
@@ -2150,15 +2171,12 @@ def notify_async(cfg, title, lines, buttons=None, template="blue", pid=None):
 
 
 def notify_error_async(project, cfg, message, pid=None):
-    if str(cfg.get("notify_on_error", "1")) != "1":
-        return
-    base = (cfg.get("public_base_url") or "").strip().rstrip("/")
-    lines = [
-        "**仓库**：[%s](https://github.com/%s)" % (project["repo"], project["repo"]),
-        "**错误**：%s" % message[:300],
-    ]
-    buttons = [("打开控制台", base, "default")] if base else None
-    notify_async(cfg, "⚠️ %s 检查失败" % project["name"], lines, buttons, "red", pid)
+    """检查失败只写日志/数据库，不推通知。
+
+    网络抖动、接口截断这类失败无法避免，下一次轮询会自然重试；
+    失败通知除了打扰用户，并不能加速恢复，所以这里刻意留空。
+    """
+    return
 
 
 def download_asset(project, tag, asset, proxy, cfg, logf):
@@ -2462,7 +2480,7 @@ def run_project(pid, trigger="manual"):
         # 手动检查、或仍有未下载成功的产物时，跳过 ETag 强制刷新
         if project.get("etag") and trigger == "schedule" and not unfinished:
             extra["If-None-Match"] = project["etag"]
-        st, payload, hdrs = fetch_json(url, gh_headers(cfg.get("github_token"), extra), proxy)
+        st, payload, hdrs = fetch_json(url, gh_headers(cfg.get("github_token"), extra), proxy, logf=logf)
 
         if st == 304:
             status = "none"
@@ -3601,7 +3619,7 @@ class Handler(BaseHTTPRequestHandler):
             if v not in LAYOUTS:
                 return self.send_error_json(400, "存放方式不合法")
             patch["storage_layout"] = v
-        for k in ("public_base_url", "notify_on_error", "mirror_prefixes",
+        for k in ("public_base_url", "mirror_prefixes",
                   "notify_title_template", "notify_body_template"):
             if k in body:
                 patch[k] = str(body[k] or "").strip()
