@@ -42,7 +42,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "GhubFreeBox"
-VERSION = "1.0.6"
+VERSION = "1.0.7"
 UA = "%s/%s" % (APP_NAME, VERSION)
 
 # 项目运行方式：track 自动下载并通知 / silent 自动下载但不通知 /
@@ -1151,6 +1151,138 @@ def url_label(url, origin=None):
         return url
 
 
+# 下载源并发探测：下载前并发取每源前 256KB 测速，按连通性/速度排序。
+# 见 probe_sources()。结果按「URL 集合」缓存，避免同一批文件反复探测。
+_PROBE_CACHE = {}
+_PROBE_CACHE_LOCK = threading.Lock()
+PROBE_BYTES = 256 * 1024       # 每源探测取 256KB
+PROBE_CONNECT_TIMEOUT = 8      # 8 秒内一个字节都没有 → 判淘汰
+PROBE_GOOD_SPEED = 100 * 1024  # ≥100KB/s 判首选，否则备选
+PROBE_CACHE_TTL = 600          # 探测结果缓存 10 分钟
+
+
+def _probe_one(url, origin, headers, proxy):
+    """探测单个下载源。返回 (是否可用, 速度字节/秒, 标签, 说明)。
+
+    判据：
+      - 连接/DNS/TLS 失败、非 2xx/206、8 秒零字节 → 淘汰（ok=False）
+      - 拿到数据 → 按实得字节/耗时算速度
+    """
+    label = url_label(url, origin)
+    t0 = time.monotonic()
+    try:
+        h = dict(headers or {})
+        h["Range"] = "bytes=0-%d" % (PROBE_BYTES - 1)
+        resp = http_open(url, h, proxy, timeout=PROBE_CONNECT_TIMEOUT)
+        status = getattr(resp, "status", 200)
+        if not (status == 206 or 200 <= status < 300):
+            try:
+                resp.close()
+            except Exception:
+                pass
+            return False, 0.0, label, "HTTP %s" % status
+        got = 0
+        first = True
+        while got < PROBE_BYTES:
+            try:
+                chunk = resp.read(min(64 * 1024, PROBE_BYTES - got))
+            except Exception:
+                break
+            if not chunk:
+                break
+            if first:
+                # 首字节耗时计入速度，慢源才不会被高估
+                first = False
+            got += len(chunk)
+        try:
+            resp.close()
+        except Exception:
+            pass
+        elapsed = max(time.monotonic() - t0, 0.001)
+        if got <= 0:
+            return False, 0.0, label, "8 秒内无数据"
+        speed = float(got) / elapsed
+        return True, speed, label, human_size(speed) + "/s"
+    except Exception as e:
+        return False, 0.0, label, str(e)[:60]
+
+
+def probe_sources(origin, cfg, proxy, logf, headers=None):
+    """并发探测所有候选源，返回按优先级排序的 URL 列表。
+
+    顺序：首选（≥100KB/s，按速度降序）→ 备选（<100KB/s，按速度降序）→ 其余（探测失败但仍是
+    直连兜底的保留最后）。直连永远留在候选里兜底，即使探测失败也不剔除。
+    每个 URL 附带速度写进 _PROBE_SPEEDS 供下载阶段的停滞检测用（按 URL 索引）。
+    """
+    urls = asset_urls(origin, cfg)
+    if len(urls) <= 1:
+        return urls
+    cache_key = "|".join(urls)
+    now = time.monotonic()
+    with _PROBE_CACHE_LOCK:
+        cached = _PROBE_CACHE.get(cache_key)
+        if cached and now - cached[0] < PROBE_CACHE_TTL:
+            ordered, speeds = cached[1], cached[2]
+            # 回填速度到全局，供下载阶段读取
+            _PROBE_SPEEDS.clear()
+            _PROBE_SPEEDS.update(speeds)
+            return ordered
+
+    hdrs = dict(headers or {})
+    results = {}
+    with ThreadPoolExecutor(max_workers=min(len(urls), 8)) as ex:
+        futs = {ex.submit(_probe_one, u, origin, hdrs, proxy): u for u in urls}
+        for fut, u in futs.items():
+            try:
+                results[u] = fut.result()
+            except Exception as e:
+                results[u] = (False, 0.0, url_label(u, origin), str(e)[:60])
+
+    good, backup, dead = [], [], []
+    for u in urls:
+        ok, speed, label, note = results.get(u, (False, 0.0, url_label(u, origin), "无结果"))
+        if not ok:
+            # 直连（==origin）即使探测失败也保留，作为最后兜底
+            if u == origin:
+                dead.append((u, label, note))
+            else:
+                logf("探测淘汰 %s：%s" % (label, note))
+            continue
+        if speed >= PROBE_GOOD_SPEED:
+            good.append((speed, u, label))
+        else:
+            backup.append((speed, u, label))
+
+    good.sort(key=lambda x: -x[0])
+    backup.sort(key=lambda x: -x[0])
+    ordered = [x[1] for x in good] + [x[1] for x in backup] + [x[0] for x in dead]
+    if not ordered:
+        ordered = [origin]
+
+    speeds = {}
+    for speed, u, label in good + backup:
+        speeds[u] = speed
+    for u, label, note in dead:
+        speeds[u] = 0.0
+
+    if good:
+        logf("探测完成：首选 %s（%s）" % (good[0][2], human_size(good[0][0]) + "/s"))
+    elif backup:
+        logf("探测完成：无高速源，最快备选 %s（%s）" % (backup[0][2], human_size(backup[0][0]) + "/s"))
+    else:
+        logf("探测完成：加速源均不可用，回落直连")
+
+    with _PROBE_CACHE_LOCK:
+        _PROBE_CACHE[cache_key] = (now, ordered, speeds)
+    _PROBE_SPEEDS.clear()
+    _PROBE_SPEEDS.update(speeds)
+    return ordered
+
+
+# 当前这一轮探测的速度表，download_asset 读它做停滞检测（URL → 字节/秒）
+_PROBE_SPEEDS = {}
+
+
 def fetch_json(url, headers, proxy, timeout=30):
     """返回 (status, payload, headers)。304 也会返回。"""
     try:
@@ -2038,7 +2170,11 @@ def download_asset(project, tag, asset, proxy, cfg, logf):
         return dest, os.path.getsize(dest), False
 
     logf("开始下载 %s (%s)" % (asset["name"], human_size(asset.get("size"))))
-    urls = asset_urls(asset["url"], cfg)
+    headers = gh_headers(cfg.get("github_token"), {"Accept": "application/octet-stream"})
+
+    # 探测选源：并发测速后按「首选→备选→直连兜底」排序，替代静态 mirror 顺序
+    urls = probe_sources(asset["url"], cfg, proxy, logf, headers)
+    probe_speeds = dict(_PROBE_SPEEDS)  # 快照，避免探测缓存被别的下载改写
     last_err = None
     for ui, url in enumerate(urls):
         src = url_label(url, asset["url"])
@@ -2047,12 +2183,19 @@ def download_asset(project, tag, asset, proxy, cfg, logf):
         tries = 3 if ui == len(urls) - 1 else 2
         for attempt in range(tries):
             start_size = os.path.getsize(tmp) if os.path.exists(tmp) else 0
+            # 闸门状态：5 分钟硬上限 + 20 秒停滞窗口（按该源探测速度判活）
+            deadline = time.monotonic() + 300
+            stall_window = 20.0
+            stall_bytes = 0
+            stall_t0 = time.monotonic()
+            base_speed = probe_speeds.get(url, 0.0) or PROBE_GOOD_SPEED
+            stall_floor = max(base_speed * 0.2, 8 * 1024)  # 探测速度的 20%，至少 8KB/s
             try:
-                headers = gh_headers(cfg.get("github_token"), {"Accept": "application/octet-stream"})
+                h = dict(headers)
                 resume_at = start_size
                 if resume_at:
-                    headers["Range"] = "bytes=%d-" % resume_at
-                resp = http_open(url, headers, proxy, timeout=60)
+                    h["Range"] = "bytes=%d-" % resume_at
+                resp = http_open(url, h, proxy, timeout=60)
                 partial = getattr(resp, "status", 200) == 206
                 if not partial:
                     resume_at = 0
@@ -2066,6 +2209,19 @@ def download_asset(project, tag, asset, proxy, cfg, logf):
                             break
                         fh.write(chunk)
                         done += len(chunk)
+                        now = time.monotonic()
+                        # 闸门二：5 分钟硬上限——到点没下完就抛异常走换源
+                        if now >= deadline:
+                            raise IOError("该源 5 分钟未下完，主动换源")
+                        # 闸门一：停滞检测——连续 20 秒进度低于探测速度的 20%
+                        stall_bytes += len(chunk)
+                        if now - stall_t0 >= stall_window:
+                            rate = stall_bytes / (now - stall_t0)
+                            if rate < stall_floor:
+                                raise IOError("该源 20 秒仅 %s/s（阈值 %s/s），主动换源" % (
+                                    human_size(rate), human_size(stall_floor)))
+                            stall_bytes = 0
+                            stall_t0 = now
                         if done - last_log >= 8 * 1024 * 1024:
                             last_log = done
                             logf("进度 %s%s" % (human_size(done),
@@ -2093,6 +2249,8 @@ def download_asset(project, tag, asset, proxy, cfg, logf):
                 if attempt < tries - 1:
                     logf("下载失败重试 %d/%d（%s）：%s" % (attempt + 1, tries - 1, src, e), "warn")
                     time.sleep(1.5 * (attempt + 1))
+                else:
+                    logf("该源放弃（%s）：%s" % (src, e), "warn")
         if ui < len(urls) - 1:
             logf("换个下载源再试：%s" % (url_label(urls[ui + 1], asset["url"])), "warn")
     raise RuntimeError("下载失败：%s" % last_err)
