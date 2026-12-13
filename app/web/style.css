@@ -238,15 +238,20 @@ html[data-theme="light"] .theme-toggle .ic-moon{color:var(--accent)}
 .stat{display:flex;flex-direction:column}
 /* 必须是固定 height：数值行里有小字（/7 启用）或 23px 数字时，行内基线对齐会把行盒撑高 2px，灰字就被推低 */
 .stat .v{height:32px;line-height:32px}
-/* 「已下载」卡：项目 / 版本 / 文件 —— 标签小、数字大，整体靠左收紧 */
-.stat .v.has-split{display:flex;align-items:baseline;justify-content:flex-start;gap:10px;font-weight:400;letter-spacing:0;line-height:32px}
-.stat .v.has-split span{color:var(--muted-2);font-size:11px;white-space:nowrap}
-.stat .v.has-split b{margin-left:3px;font-size:23px;font-weight:600;color:var(--text);letter-spacing:-.3px;font-variant-numeric:tabular-nums}
+/* 「已下载」卡：项目 / 版本 / 文件 —— 标签小、数字略大，整体靠左收紧。
+   5 列布局时卡片只有 ~200px，三组数字必须压得住；极窄屏允许换行，别撑破卡片。 */
+.stat .v.has-split{
+  display:flex;flex-wrap:wrap;align-items:baseline;justify-content:flex-start;
+  column-gap:9px;row-gap:1px;height:auto;min-height:32px;line-height:1.45;
+  font-weight:400;letter-spacing:0;
+}
+.stat .v.has-split span{color:var(--muted-2);font-size:10px;white-space:nowrap}
+.stat .v.has-split b{margin-left:3px;font-size:16px;font-weight:600;color:var(--text);letter-spacing:-.3px;font-variant-numeric:tabular-nums}
 /* 手机上两列会挤，三个数再收一档，别把卡片撑破 */
 @media (max-width:480px){
-  .stat .v.has-split{gap:7px}
-  .stat .v.has-split span{font-size:10px}
-  .stat .v.has-split b{font-size:19px}
+  .stat .v.has-split{column-gap:7px}
+  .stat .v.has-split span{font-size:9.5px}
+  .stat .v.has-split b{font-size:14px}
 }
 .stat-link{cursor:pointer;transition:border-color .16s,transform .16s}
 .stat-link:hover{border-color:var(--c,var(--accent));transform:translateY(-1px)}
