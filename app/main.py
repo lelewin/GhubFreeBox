@@ -43,7 +43,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "GhubFreeBox"
-VERSION = "1.0.8"
+VERSION = "1.0.9"
 UA = "%s/%s" % (APP_NAME, VERSION)
 
 # 项目运行方式：track 自动下载并通知 / silent 自动下载但不通知 /
@@ -117,6 +117,8 @@ _ACTIVE_LOCK = threading.Lock()
 _POOL = None
 _STOP = threading.Event()
 NEXT_CLEANUP = 0
+NEXT_ROUND_EVAL = 0   # 下一轮「网络健康评估」时间点（整轮只发一条汇总通知）
+ROUND_MIN_SAMPLES = 4 # 参与评估的最少项目数，低于此值不判定（避免个别项目误报网络问题）
 _WAL_AT = [0.0]       # 上次 WAL checkpoint 时间
 
 # ---------- 一次性下载票据 ----------
@@ -2179,6 +2181,117 @@ def notify_error_async(project, cfg, message, pid=None):
     return
 
 
+# 网络类错误特征：命中任一即认为是「链路/网络不通」，可计入整轮网络失败。
+# 只匹配网络层症状，不含 HTTP 4xx（那是配置/仓库问题，见 _is_config_error）。
+_NET_ERROR_MARKERS = (
+    "接口读取中断", "incompleteread", "timed out", "timeout", "超时",
+    "connection", "连接", "dns", "name or service not known",
+    "temporary failure", "network is unreachable", "网络不可达",
+    "remote closed", "remotedisconnected", "broken pipe", "ssl", "handshake",
+    "urlopen error", "gaierror", "socket error", "ehostunreach", "eai_again",
+    "http 5",  # 5xx 服务端/网关错误也归网络侧
+)
+
+
+def is_network_error(msg):
+    """错误文本是否属于网络/链路类。纯函数，便于单测。"""
+    s = (msg or "").lower()
+    if not s:
+        return False
+    # 配置类错误优先排除（即使文本里混有 connection 等词）
+    if is_config_error(msg):
+        return False
+    return any(m in s for m in _NET_ERROR_MARKERS)
+
+
+def is_config_error(msg):
+    """错误文本是否属于用户配置/仓库问题——不应计入网络失败。纯函数，便于单测。"""
+    s = (msg or "").lower()
+    if not s:
+        return False
+    markers = (
+        "http 400", "http 401", "http 403", "http 404", "http 422", "http 429",
+        "非 json", "结构异常", "token", "令牌", "仓库不存在", "版本不一致",
+        "sha256", "升级包", "项目不存在", "bad credentials", "not found",
+    )
+    return any(m in s for m in markers)
+
+
+def round_health_summary(rows, min_samples=ROUND_MIN_SAMPLES):
+    """根据一轮内各项目结果算健康摘要。纯函数，便于单测。
+
+    rows: [{'last_status': str, 'last_error': str}, ...]
+    返回 dict: total / ok / net_fail / config_fail / ratio / enough / bad
+    - 成功：last_status in ('updated','none')
+    - 网络失败：last_status=='error' 且 is_network_error(last_error)
+    - 配置失败：last_status=='error' 且非网络（排除，不算在网络问题里）
+    - bad：样本足 且 网络失败占比 > 0.5（严格大于，等于一半不算）
+    """
+    rows = list(rows or [])
+    ok = net_fail = config_fail = 0
+    for r in rows:
+        st = (r.get("last_status") or "").strip()
+        if st == "error":
+            if is_network_error(r.get("last_error")):
+                net_fail += 1
+            else:
+                config_fail += 1
+        elif st in ("updated", "none"):
+            ok += 1
+    total = ok + net_fail + config_fail
+    enough = total >= min_samples
+    # 分母用「成功 + 网络失败」还是「全部」？按用户定稿：失败超过一半 = 网络失败数 > 参与项目一半。
+    # 配置失败属于「用户的仓库/令牌自己坏了」，不该稀释网络判定，故分母只算 ok + net_fail。
+    base = ok + net_fail
+    ratio = (float(net_fail) / base) if base else 0.0
+    bad = bool(enough and base > 0 and net_fail * 2 > base)
+    return {
+        "total": total, "ok": ok, "net_fail": net_fail,
+        "config_fail": config_fail, "base": base, "ratio": ratio,
+        "enough": enough, "bad": bad,
+    }
+
+
+def assess_round_health(cfg, logf=None, rows=None):
+    """一轮检查结束后：统计网络失败占比，过半则只发一条系统级通知。
+
+    每轮独立判定、不维护任何跨轮去重状态——即使连续几轮不通过也各发一条。
+    rows 可注入（单测用）；未注入时从库里取最近一个轮询周期内跑过的项目。
+    """
+    emit = logf or (lambda m, lv="info": log(m, lv))
+    if rows is None:
+        try:
+            hours = max(0.05, float(cfg.get("poll_interval_hours") or 6))
+        except (TypeError, ValueError):
+            hours = 6.0
+        # 窗口取一个轮询周期再放宽一点，覆盖错峰跑完的项目；相邻窗口略重叠无妨，每轮本就独立。
+        since = now_ts() - int(hours * 3600 * 1.3)
+        try:
+            rows = q("SELECT last_status, last_error FROM projects"
+                     " WHERE enabled=1 AND last_check_at>=?", (since,))
+        except Exception as e:
+            emit("网络健康评估：读取项目状态失败 %s" % e, "warn")
+            return None
+    s = round_health_summary(rows)
+    if not s["enough"]:
+        emit("网络健康评估：本轮有效项目仅 %d 个（<%d），不判定" % (s["total"], ROUND_MIN_SAMPLES))
+        return s
+    if not s["bad"]:
+        emit("网络健康评估：网络失败 %d/%d，占比未过半，正常" % (s["net_fail"], s["base"]))
+        return s
+
+    # 过半 → 只发这一条系统级通知，不逐条推送项目失败
+    title = "网络不通畅，请及时检查"
+    lines = [
+        "本轮检查中 **%d/%d** 个项目因网络问题读取失败（超过一半）。" % (s["net_fail"], s["base"]),
+        "已排除令牌失效、仓库不存在等配置类问题；判定为当前网络/链路异常。",
+        "单次读取中断已自动重试，无需逐个查看项目。",
+    ]
+    notify_async(cfg, title, lines, None, "red")
+    emit("网络健康评估：网络失败 %d/%d 过半，已发送一条系统级通知" % (s["net_fail"], s["base"]), "warn")
+    return s
+
+
 def download_asset(project, tag, asset, proxy, cfg, logf):
     dest = asset_dest(project, tag, asset["name"], cfg, asset_id=asset.get("id"))
     os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -2687,7 +2800,7 @@ def dispatch(pid, trigger="manual"):
 # 调度器
 # --------------------------------------------------------------------------- #
 def scheduler_loop():
-    global NEXT_CLEANUP
+    global NEXT_CLEANUP, NEXT_ROUND_EVAL
     log("调度器已启动")
     while not _STOP.is_set():
         try:
@@ -2707,6 +2820,20 @@ def scheduler_loop():
                     busy = p["id"] in _ACTIVE
                 if not busy:
                     dispatch(p["id"], "schedule")
+
+            # 整轮网络健康评估：每个轮询周期结束时统计一次，网络失败过半只发一条汇总通知。
+            # 每轮独立判定，不维护跨轮状态——连续几轮不通就各发各的。
+            if now >= NEXT_ROUND_EVAL:
+                assess_round_health(cfg)
+                try:
+                    rh = max(0.05, float(cfg.get("poll_interval_hours") or 6))
+                except (TypeError, ValueError):
+                    rh = 6.0
+                NEXT_ROUND_EVAL = now_ts() + int(rh * 3600)
+                db().execute(
+                    "INSERT INTO settings(key, value) VALUES('next_round_eval_at', ?)"
+                    " ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(NEXT_ROUND_EVAL),))
+                db().commit()
 
             if now >= NEXT_CLEANUP:
                 cleanup_all(logf=lambda m: log(m, "info"))
@@ -3940,9 +4067,22 @@ def main():
     db().execute("UPDATE runs SET status='error', message='进程重启，任务中断', finished_at=? WHERE status='running'",
                  (now_ts(),))
     db().commit()
-    global NEXT_CLEANUP
+    global NEXT_CLEANUP, NEXT_ROUND_EVAL
     row = q1("SELECT value FROM settings WHERE key='next_cleanup_at'")
     NEXT_CLEANUP = to_int(row["value"], 0) if row else 0
+    # 网络健康评估计时器：新装/升级后从下一个轮询周期才开始，不因重启就发通知
+    row = q1("SELECT value FROM settings WHERE key='next_round_eval_at'")
+    if row and to_int(row["value"], 0) > 0:
+        NEXT_ROUND_EVAL = to_int(row["value"], 0)
+    else:
+        try:
+            _rh = max(0.05, float(settings().get("poll_interval_hours") or 6))
+        except (TypeError, ValueError):
+            _rh = 6.0
+        NEXT_ROUND_EVAL = now_ts() + int(_rh * 3600)
+        db().execute("INSERT INTO settings(key, value) VALUES('next_round_eval_at', ?)"
+                     " ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(NEXT_ROUND_EVAL),))
+        db().commit()
 
     threading.Thread(target=scheduler_loop, name="scheduler", daemon=True).start()
 
