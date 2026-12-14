@@ -43,7 +43,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "GhubFreeBox"
-VERSION = "1.0.10"
+VERSION = "1.0.11"
 UA = "%s/%s" % (APP_NAME, VERSION)
 
 # 项目运行方式：track 自动下载并通知 / silent 自动下载但不通知 /
@@ -4027,6 +4027,33 @@ class UnixHTTPServer(ConnLimitMixin, ThreadingHTTPServer):
         self.server_port = 0
 
 
+def _warn_if_ghost_download_root(root):
+    """下载目录不在任何挂载点下 = 写的是容器内部空间，重建容器即丢。
+    仅在显式注入 APP_DOWNLOAD_ROOT 时提示（Docker 场景）；fnOS 由向导注入
+    的路径都在真实卷上（/volN 是挂载点），不会误报。"""
+    if not (os.environ.get("APP_DOWNLOAD_ROOT") or "").strip():
+        return
+    if not root or not os.path.isdir(root):
+        return
+    try:
+        with open("/proc/self/mounts") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) < 3:
+                    continue
+                dev, mp, fstype = parts[0], parts[1], parts[2]
+                # overlay = 容器可写层；root 与伪文件系统不算"真实挂载"
+                if fstype == "overlay" or mp == "/" or mp.startswith(("/proc", "/sys", "/dev", "/run")):
+                    continue
+                mp = mp.replace("\\040", " ")
+                if root == mp or root.startswith(mp.rstrip("/") + "/"):
+                    return
+    except OSError:
+        return
+    log("⚠️ 下载目录 %s 不在任何挂载点下：文件会写进容器内部，重建/升级容器后全部丢失！"
+        "请为该路径挂载宿主机目录，或将 APP_DOWNLOAD_ROOT 指向已挂载的路径" % root, "warn")
+
+
 def main():
     ap = argparse.ArgumentParser(description=APP_NAME)
     ap.add_argument("--port", type=int, default=int(os.environ.get("APP_PORT", "28899")))
@@ -4051,6 +4078,11 @@ def main():
         os.makedirs(settings()["download_root"], exist_ok=True)
     except OSError as e:
         log("下载目录不可用：%s" % e, "error")
+    # 防呆：下载根没挂载出来时打警告，避免"下载成功但宿主机找不到"的幽灵文件
+    try:
+        _warn_if_ghost_download_root(settings()["download_root"])
+    except Exception:
+        pass
     # 启动整理只在必要时做（layout_dirty 标记，替代老版"每次启动都全量扫一遍"）：
     #   无标记 → 首次运行或从老版本升级，全量归位一次后写 0
     #   "1"    → 上次整理中途断了（保存设置时先置 1、成功后清 0），这次补完

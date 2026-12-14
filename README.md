@@ -98,7 +98,7 @@ tag v*   ──► Docker 多架构镜像（amd64/arm64）──► ghcr.io ─�
 ### 方式二：docker-compose
 ```bash
 mkdir -p /opt/ghubfreebox/config      # 数据库与配置
-mkdir -p /opt/ghubfreebox/downloads   # 产物存放
+mkdir -p /opt/ghubfreebox/downloads   # 产物存放（挂载为容器内 /data）
 cd /opt/ghubfreebox
 ```
 
@@ -116,7 +116,7 @@ services:
       - "28899:28899"                     # 宿主机端口:容器端口
     volumes:
       - "/opt/ghubfreebox/config:/config"
-      - "/opt/ghubfreebox/downloads:/downloads"
+      - "/opt/ghubfreebox/downloads:/data"
     environment:
       - TZ=Asia/Shanghai
     user: "1000:1000"                     # 与宿主机目录属主一致
@@ -149,13 +149,13 @@ sudo chown -R 1000:1000 /opt/ghubfreebox
 docker run -d --name ghubfreebox --restart unless-stopped \
   -p 28899:28899 \
   -v /opt/ghubfreebox/config:/config \
-  -v /opt/ghubfreebox/downloads:/downloads \
+  -v /opt/ghubfreebox/downloads:/data \
   -e TZ=Asia/Shanghai --user 1000:1000 \
   --add-host host.docker.internal:host-gateway \
   lelewin6/ghubfreebox:latest
 ```
 
-镜像内已设 `APP_DATA=/config`、`APP_DOWNLOAD_ROOT=/downloads`、`APP_PORT=28899`，挂载点一致时无需额外环境变量。
+镜像内已设 `APP_DATA=/config`、`APP_DOWNLOAD_ROOT=/data`、`APP_PORT=28899`，挂载点一致时无需额外环境变量。`/data` 就是下载目录本体，apk 直接落在挂载的宿主机目录里。
 
 ### 方式四：本地构建 / 源码运行
 
@@ -180,7 +180,7 @@ APP_DATA=./data APP_DOWNLOAD_ROOT=./data/downloads python3 app/main.py --port 28
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `APP_DATA` | `/config` | 数据目录，存放 `app.db` |
-| `APP_DOWNLOAD_ROOT` | `/downloads` | 产物存放根目录，必须与挂载点一致 |
+| `APP_DOWNLOAD_ROOT` | `/data` | 产物存放根目录，必须与挂载点一致；启动时若发现该路径不在任何挂载点下（Docker 场景漏挂），日志会打警告——文件写进容器内部，重建容器即丢 |
 | `APP_PORT` | `28899` | 监听端口 |
 | `APP_HOST` | `0.0.0.0` | 监听地址 |
 | `APP_UNIX` | 空 | 额外监听的 Unix Socket，供反向代理使用 |
@@ -197,7 +197,7 @@ cd /opt/ghubfreebox
 docker compose pull && docker compose up -d
 ```
 
-升级镜像不影响已下载的产物与项目配置，分别位于 `config/` 与 `downloads/`。本项目自 1.0.0 起重新起算版本号，此前 githubUsFree 时期的旧版本发布记录已清理，从旧版本迁移请参考上文「更名与包名变更」。
+升级镜像不影响已下载的产物与项目配置，分别位于 `config/` 与挂载为 `/data` 的下载目录。本项目自 1.0.0 起重新起算版本号，此前 githubUsFree 时期的旧版本发布记录已清理，从旧版本迁移请参考上文「更名与包名变更」。
 
 **懒人升级法：留在旧镜像，直接在面板里点「立即更新」即可。** 打开面板「关于」页点升级，面板代码会以覆盖层方式更新并持久保存在 `config/` 卷里，重启容器也依然生效；之后哪天顺手 `docker compose pull` 升了镜像，覆盖层会自动让位给镜像自带的新版本。不追求镜像版本跟手的话，一年拉不了几次镜像也完全没问题。
 
@@ -293,7 +293,7 @@ arm64,universal   64 位或通用包
 **按项目 / 版本分目录（默认）**
 
 ```
-downloads/
+下载目录 /data/
 └── v2rayNG/                    # 目录名只取仓库名：2dust/v2rayNG → v2rayNG
     ├── 2.3.15/v2rayNG_2.3.15-fdroid_arm64-v8a.apk
     └── 2.3.14/v2rayNG_2.3.14-fdroid_arm64-v8a.apk
@@ -302,7 +302,7 @@ downloads/
 **全部平铺到根目录**
 
 ```
-downloads/
+下载目录 /data/
 ├── v2rayNG_2.3.15-fdroid_arm64-v8a.apk
 ├── v2rayNG_2.3.14-fdroid_arm64-v8a.apk
 └── Shizuku_v13.6.0-release.apk
