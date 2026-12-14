@@ -43,7 +43,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "GhubFreeBox"
-VERSION = "1.0.11"
+VERSION = "1.0.12"
 UA = "%s/%s" % (APP_NAME, VERSION)
 
 # 项目运行方式：track 自动下载并通知 / silent 自动下载但不通知 /
@@ -118,6 +118,7 @@ _POOL = None
 _STOP = threading.Event()
 NEXT_CLEANUP = 0
 NEXT_ROUND_EVAL = 0   # 下一轮「网络健康评估」时间点（整轮只发一条汇总通知）
+NEXT_RECONCILE = 0    # 下一轮「下载记录对账」时间点（DB 记的 done 文件是否还在盘上）
 ROUND_MIN_SAMPLES = 4 # 参与评估的最少项目数，低于此值不判定（避免个别项目误报网络问题）
 _WAL_AT = [0.0]       # 上次 WAL checkpoint 时间
 
@@ -2800,7 +2801,7 @@ def dispatch(pid, trigger="manual"):
 # 调度器
 # --------------------------------------------------------------------------- #
 def scheduler_loop():
-    global NEXT_CLEANUP, NEXT_ROUND_EVAL
+    global NEXT_CLEANUP, NEXT_ROUND_EVAL, NEXT_RECONCILE
     log("调度器已启动")
     while not _STOP.is_set():
         try:
@@ -2847,6 +2848,15 @@ def scheduler_loop():
                     " ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(NEXT_CLEANUP),))
                 db().commit()
 
+            # 下载记录对账：DB 记了 done 但文件已不在盘上的标 missing，
+            # 概览「已下载」与文件库实况保持一致。每 10 分钟一次，启动即跑。
+            if now >= NEXT_RECONCILE:
+                NEXT_RECONCILE = now_ts() + 600
+                try:
+                    reconcile_assets(cfg, logf=lambda m: log(m, "info"))
+                except Exception:
+                    log("下载记录对账异常：%s" % traceback.format_exc(limit=2), "error")
+
             # 每 5 分钟把 -wal 折回主库并截断：面板 4 秒一刷会不停新开读事务，
             # 不主动 checkpoint 的话 -wal 只涨不缩（实测停 4MB 很久不动）
             if now - _WAL_AT[0] >= 300:
@@ -2888,6 +2898,72 @@ def sweep_orphans(root, max_age=86400):
             except OSError:
                 pass
     return removed
+
+
+def _real_mounts():
+    """真实挂载点列表（排除 overlay / 伪文件系统，供容器内判断路径落在哪个卷上）。"""
+    mps = []
+    try:
+        with open("/proc/self/mounts") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) < 3:
+                    continue
+                _dev, mp, fstype = parts[0], parts[1], parts[2]
+                if fstype == "overlay" or mp == "/" or mp.startswith(("/proc", "/sys", "/dev", "/run")):
+                    continue
+                mps.append(mp.replace("\\040", " "))
+    except OSError:
+        pass
+    return mps
+
+
+def _in_container():
+    return os.path.exists("/.dockerenv")
+
+
+def reconcile_assets(cfg=None, logf=None):
+    """下载记录对账：assets 表里 status='done' 但本地文件已不在盘上的，标记为 'missing'。
+
+    让概览「已下载」的数字与磁盘实况一致——文件被手动删掉、搬走或因历史
+    幽灵目录丢失的记录不再充数。只改状态不动文件；重新下载会写回 'done'。
+
+    保守判定，只标"确定丢失"的：
+      * 路径在下载根下且下载根本身可访问（能看见目录树，就是没这个文件）；
+      * 或文件的父目录还存在（文件系统正常，是文件被单独删了）；
+      * 或在容器里、路径不在任何真实挂载点下（容器 overlay 路径，挂载卷都有
+        明确的 mount 记录；旧版默认 /downloads 这类幽灵路径归属此类，容器重建
+        后文件必丢，可安全标记）。非容器环境不做这条判定——/volN 卷临时掉线
+        时无法区分，宁可不标。
+    """
+    cfg = cfg or settings()
+    root = os.path.abspath(cfg.get("download_root") or "")
+    root_ok = bool(root) and os.path.isdir(root)
+    if not root:
+        return 0
+    in_container = _in_container()
+    mounts = _real_mounts() if in_container else []
+    rows = q("SELECT id, local_path FROM assets"
+             " WHERE status='done' AND local_path IS NOT NULL AND local_path<>''")
+    gone = []
+    for a in rows:
+        p = os.path.abspath(a["local_path"])
+        if os.path.exists(p):
+            continue
+        under_root = p.startswith(root + os.sep)
+        if under_root and not root_ok:
+            continue                      # 下载根看不见（卷掉线），宁可不标
+        ghost_path = (in_container and mounts is not None
+                      and not any(p == m or p.startswith(m.rstrip("/") + "/") for m in mounts))
+        if under_root or os.path.isdir(os.path.dirname(p)) or ghost_path:
+            gone.append(a["id"])
+    if gone:
+        conn = db()
+        conn.executemany("UPDATE assets SET status='missing' WHERE id=?", [(i,) for i in gone])
+        conn.commit()
+        if logf:
+            logf("下载记录对账：%d 条记录对应的文件已不在磁盘上，已标记（概览数字不再计入）" % len(gone))
+    return len(gone)
 
 
 def cleanup_all(logf=None):
