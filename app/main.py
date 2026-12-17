@@ -43,7 +43,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "GhubFreeBox"
-VERSION = "1.0.13"
+VERSION = "1.0.14"
 UA = "%s/%s" % (APP_NAME, VERSION)
 
 # 项目运行方式：track 自动下载并通知 / silent 自动下载但不通知 /
@@ -1500,6 +1500,7 @@ def update_check(force=False):
         headers["Authorization"] = "Bearer %s" % tok
     # 版本查询直连优先，镜像兜底；所有候选地址都带随机参数强制回源，
     # 加速服务缓存 Release 列表时会挡住新版本，随机查询串让缓存键失效。
+    proxy = (cfg.get("global_proxy") or "").strip() if fetch_channel(cfg) == "proxy" else ""
     urls = api_urls(UPDATE_API, cfg)
     stamp = str(int(time.time() * 1000))
     urls = [u + ("&" if "?" in u else "?") + "_cb=" + stamp for u in urls]
@@ -1509,7 +1510,7 @@ def update_check(force=False):
     data = None
     for u in urls:
         try:
-            st, obj, _ = fetch_json(u, headers, None, 15)
+            st, obj, _ = fetch_json(u, headers, proxy, 15)
             if st == 200 and isinstance(obj, dict):
                 data = obj
                 break
@@ -1563,13 +1564,17 @@ def update_status():
 
 def _download_update(urls, digest, cfg):
     """带 sha256 校验的代码包下载；按用户设置的通道顺序尝试，实时上报进度。"""
+    cfg = cfg or settings()
+    proxy = (cfg.get("global_proxy") or "").strip() if fetch_channel(cfg) == "proxy" else ""
     last = ""
     for u in urls:
         src = url_label(u, urls[-1] if len(urls) > 1 else None)
+        if proxy:
+            src += "（代理）"
         try:
             update_progress(phase="downloading", done=0, total=0, source=src,
                             message="正在从 %s 下载代码包" % src)
-            resp = http_open(u, {"User-Agent": UA}, None, 60)
+            resp = http_open(u, {"User-Agent": UA}, proxy, 60)
             total = to_int(resp.headers.get("Content-Length"), 0)
             chunks, done = [], 0
             with resp:
