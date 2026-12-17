@@ -511,9 +511,30 @@ textarea.input{height:auto;padding:9px 11px;resize:vertical;line-height:1.6;font
 @keyframes slide{from{transform:translateX(12px);opacity:0}to{transform:none;opacity:1}}
 
 /* ---------- 首页一次性拉取 ---------- */
-.grab{display:flex;gap:10px;align-items:center}
+.grab{display:flex;gap:10px;align-items:center;margin-bottom:18px}
 .grab-input{flex:1;min-width:0;height:44px;font-size:13.5px}
 .grab-hint{margin:9px 2px 18px;font-size:11.5px;color:var(--muted-2);line-height:1.5}
+/* 分离式「添加」按钮：左半默认动作，右半小三角展开菜单 */
+.split-add{position:relative;display:flex;flex:none;align-items:stretch;height:44px}
+.split-main{display:flex;align-items:center;gap:6px;border-radius:var(--radius) 0 0 var(--radius);padding:0 15px;white-space:nowrap}
+.split-main svg{width:15px;height:15px;fill:currentColor}
+.split-caret{width:34px;padding:0;border-radius:0 var(--radius) var(--radius) 0;border-left:1px solid var(--accent-line);display:flex;align-items:center;justify-content:center;box-shadow:-1px 0 0 rgba(0,0,0,.06)}
+.split-caret svg{width:12px;height:12px;transition:transform .16s}
+.split-caret.open svg{transform:rotate(180deg)}
+.split-menu{position:absolute;top:calc(100% + 6px);right:0;z-index:40;width:270px;max-width:calc(100vw - 28px);padding:6px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow)}
+.split-opt{display:flex;align-items:flex-start;gap:10px;width:100%;text-align:left;padding:10px;border-radius:8px;background:transparent;border:0;cursor:pointer;color:var(--text)}
+.split-opt:hover,.split-opt:focus{background:var(--panel-2)}
+.split-opt.is-default{background:var(--accent-soft)}
+.add-ic{width:24px;height:24px;flex:none;border-radius:7px;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:600}
+.add-ic.once{background:var(--c1-soft,rgba(96,165,250,.15));color:var(--c1,var(--accent))}
+.add-ic.sub{background:var(--accent-soft);color:var(--accent)}
+.add-ic.monitor{background:var(--c4-soft,rgba(251,191,36,.15));color:var(--c4,var(--amber))}
+.add-check{width:14px;height:14px;flex:none;margin-left:auto;margin-top:5px;color:var(--accent)}
+.add-txt{display:flex;flex-direction:column;gap:3px;min-width:0}
+.add-txt b{font-size:13px;font-weight:600;color:var(--text)}
+.add-txt b em{font-style:normal;font-size:10.5px;color:var(--accent);font-weight:400;margin-left:5px}
+.add-txt small{font-size:11px;color:var(--muted-2);line-height:1.4}
+@media (max-width:480px){.split-menu{width:min(270px,calc(100vw - 40px))}}
 .pick{display:flex;align-items:center;gap:9px;padding:9px 11px;border:1px solid var(--line);border-radius:9px;margin-bottom:8px;cursor:pointer;transition:border-color .15s,background .15s}
 .pick:hover{border-color:var(--accent-line);background:var(--panel-2)}
 .pick.dim{opacity:.55;cursor:default}
@@ -686,8 +707,13 @@ html[data-theme="light"] .file-name mark.hl{
   .top-actions{justify-content:flex-end}
   .stat-grid{grid-template-columns:1fr 1fr;gap:10px}
   .project-grid{grid-template-columns:1fr}
-  .grab{flex-wrap:wrap}
-  .grab-input{flex-basis:100%}
+  .split-main{padding:0 10px;font-size:12.5px;gap:0}
+  .split-main svg{display:none}
+  .split-caret{width:28px}
+  .run{padding:9px 14px}
+  .run-msg{margin-top:2px;line-height:1.45}
+  .run-list,.log-box.small{height:232px}
+  .log-box.small{line-height:1.6}
   .log-box{height:60vh}
   .select{min-width:0}
 }

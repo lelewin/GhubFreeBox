@@ -6,7 +6,7 @@ const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
 
 const S = {
   state: null,
-  view: 'overview',
+  view: 'updates',
   projectFilter: 'all',
   sortDir: 'desc',         // 排序方向：desc=降序（默认如发布时间 newest first），asc=升序
   multiMode: false,
@@ -137,7 +137,8 @@ function toast(msg, type = '') {
 }
 /* ---------------- 视图切换 ---------------- */
 const TITLES = {
-  overview: ['概览', '开源项目 Release 自动追踪 · 多版本留存'],
+  updates: ['最近更新', '最新版本动态与实时日志'],
+  overview: ['概览视图', '开源项目 Release 自动追踪 · 多版本留存'],
   projects: ['项目库', '每个仓库一条规则：关键字筛选 + 保留版本数'],
   files: ['文件库', '下载目录的真实结构与文件浏览'],
   logs: ['运行日志', '轮询、下载、清理的完整记录，最新的在最上面'],
@@ -170,7 +171,7 @@ function switchView(v) {
   window.scrollTo({ top: 0 });
   // 先用缓存的状态画一遍，不等下一次轮询（否则切过去要空白几秒）
   if (S.state) {
-    if (v === 'overview') renderOverview();
+    if (v === 'overview' || v === 'updates') renderOverview();
     if (v === 'projects') renderProjects();
     if (v === 'files') renderFiles();
     if (v === 'logs') renderLogs();
@@ -198,19 +199,22 @@ function focusSetting(id) {
     try { el.focus({ preventScroll: true }); } catch (_) {}
   }, 60);
 }
+function askCheckAll() {
+  const n = S.state ? S.state.stats.enabled : 0;
+  if (!n) { toast('没有启用中的项目可检查', 'err'); return; }
+  openModal('全部检查', `<div class="desc" style="line-height:1.8">立即检查全部 <b>${n}</b> 个启用中的项目？<br>各项目按自己的运行方式处理：订阅的发现新版本会推送并下载，静默的只下载，仅推送的只推通知。正在下载的任务不受影响。</div>`,
+    '<button class="btn ghost" data-x-cancel>取消</button><button class="btn primary" data-x-ok>开始检查</button>');
+  $('#modalFoot').querySelector('[data-x-cancel]').onclick = closeModal;
+  $('#modalFoot').querySelector('[data-x-ok]').onclick = async () => {
+    try { await api('/check_all', { method: 'POST' }); closeModal(); toast('已触发全部项目检查', 'ok'); setTimeout(refresh, 800); }
+    catch (e) { toast(e.message, 'err'); }
+  };
+}
 $('#statGrid').addEventListener('click', e => {
-  // 「跟踪项目」卡右侧方块：立即全部检查（点它不触发卡片自身的跳转）
+  // 「全部检查」卡：立即全部检查（点它不触发卡片自身的跳转）
   if (e.target.closest('#btnCheckAllCard')) {
     e.stopPropagation();
-    const n = S.state ? S.state.stats.enabled : 0;
-    if (!n) { toast('没有启用中的项目可检查', 'err'); return; }
-    openModal('全部检查', `<div class="desc" style="line-height:1.8">立即检查全部 <b>${n}</b> 个启用中的项目？<br>各项目按自己的运行方式处理：订阅的发现新版本会推送并下载，静默的只下载，仅推送的只推通知。正在下载的任务不受影响。</div>`,
-      '<button class="btn ghost" data-x-cancel>取消</button><button class="btn primary" data-x-ok>开始检查</button>');
-    $('#modalFoot').querySelector('[data-x-cancel]').onclick = closeModal;
-    $('#modalFoot').querySelector('[data-x-ok]').onclick = async () => {
-      try { await api('/check_all', { method: 'POST' }); closeModal(); toast('已触发全部项目检查', 'ok'); setTimeout(refresh, 800); }
-      catch (e) { toast(e.message, 'err'); }
-    };
+    askCheckAll();
     return;
   }
   const el = e.target.closest('[data-go]');
@@ -248,7 +252,7 @@ async function refresh() {
     const prev = S.state;
     S.state = d;
     renderChrome();
-    if (S.view === 'overview') renderOverview();
+    if (S.view === 'overview' || S.view === 'updates') renderOverview();
     // 数据没变就不重画，避免每 4 秒重建一遍 DOM（手机上会看到闪烁/停顿）
     if (S.view === 'projects' && projSig(d) !== S.projSig) renderProjects();
     if (S.view === 'logs') renderLogs();
@@ -2210,21 +2214,40 @@ function openDeleteModal(p) {
   });
 }
 
-/* ---------------- 全局按钮 ---------------- */
-/* 「添加项目」入口已统一到概览页的仓库输入框（加入订阅 / 仅推通知都走完整表单） */
-$('#btnGrab').addEventListener('click', grabNow);
-$('#btnGrabSub').addEventListener('click', () => {
+/* ---------------- 全局按钮：分离式「添加」 ---------------- */
+/* 左半「加入订阅」为默认动作，右半小三角展开菜单选立即拉取 / 加入订阅 / 仅推通知 */
+function addWithMode(mode) {
   const repo = grabRepo();
   if (!repo) { toast('先把 GitHub 仓库地址粘进来', 'err'); $('#grabRepo').focus(); return; }
-  openProjectModal(null, repo);
+  if (mode === 'once') { grabNow(); return; }
+  openProjectModal(null, repo, mode === 'monitor' ? 'monitor' : 'track');
+}
+// 默认：加入订阅
+$('#btnGrabSub').addEventListener('click', () => addWithMode('sub'));
+// 小三角：展开 / 收起下拉
+$('#btnAddMenu').addEventListener('click', e => {
+  e.stopPropagation();
+  $('#addMenu').classList.toggle('hidden');
+  $('#btnAddMenu').classList.toggle('open');
 });
-$('#btnGrabMonitor').addEventListener('click', () => {
-  const repo = grabRepo();
-  if (!repo) { toast('先把 GitHub 仓库地址粘进来', 'err'); $('#grabRepo').focus(); return; }
-  openProjectModal(null, repo, 'monitor');
+// 下拉三个选项
+$('#addMenu').addEventListener('click', e => {
+  const opt = e.target.closest('[data-add]');
+  if (!opt) return;
+  e.stopPropagation();
+  $('#addMenu').classList.add('hidden');
+  $('#btnAddMenu').classList.remove('open');
+  addWithMode(opt.dataset.add);
+});
+// 点菜单外收起
+document.addEventListener('click', e => {
+  if ($('#addMenu') && !e.target.closest('#splitAdd')) {
+    $('#addMenu').classList.add('hidden');
+    $('#btnAddMenu').classList.remove('open');
+  }
 });
 $('#grabRepo').addEventListener('keydown', e => {
-  if (e.key === 'Enter') { e.preventDefault(); grabNow(); }
+  if (e.key === 'Enter') { e.preventDefault(); addWithMode('sub'); }
 });
 /* ---------------- 备份与恢复 ---------------- */
 async function downloadBackup() {
@@ -2324,7 +2347,7 @@ async function startOnce(pv, tag, files) {
 async function grabNow() {
   const repo = grabRepo();
   if (!repo) { toast('先把 GitHub 仓库地址粘进来', 'err'); $('#grabRepo').focus(); return; }
-  const btn = $('#btnGrab');
+  const btn = $('#btnGrabSub');
   const keep = btn.innerHTML;
   btn.disabled = true; btn.textContent = '拉取中…';
   try {

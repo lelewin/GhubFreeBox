@@ -2,7 +2,7 @@ FROM python:3.12-slim
 
 LABEL org.opencontainers.image.title="GhubFreeBox" \
       org.opencontainers.image.description="开源项目 Release 追踪与 APK 自动下载" \
-      org.opencontainers.image.version="1.0.12"
+      org.opencontainers.image.version="1.0.13"
 
 # /config = 数据库与配置，/data = apk 存放，两个都靠挂载进来（1.0.11 起）
 ENV PYTHONUNBUFFERED=1 \
