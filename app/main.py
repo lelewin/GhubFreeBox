@@ -43,7 +43,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_NAME = "GhubFreeBox"
-VERSION = "1.0.14"
+VERSION = "1.0.15"
 UA = "%s/%s" % (APP_NAME, VERSION)
 
 # 项目运行方式：track 自动下载并通知 / silent 自动下载但不通知 /
@@ -1119,30 +1119,27 @@ def fetch_channel(cfg=None):
 
 
 def asset_urls(url, cfg=None):
-    """按下载通道给出候选地址（按尝试顺序）。国内加速优先走镜像，失败再回直连。"""
-    cfg = cfg or settings()
-    if fetch_channel(cfg) != "mirror":
-        return [url]
-    mirrors = [mirror_url(p, url) for p in mirror_list(cfg)]
-    if not mirrors:
-        return [url]
-    return mirrors + [url]
+    """按下载通道给出候选地址（按尝试顺序）。
 
-
-def api_urls(url, cfg=None):
-    """查询类 API 的候选地址：直连优先。
-
-    镜像服务会缓存响应（实测 gh-proxy.com 缓存 GitHub Release 列表，
-    新版本发布后仍返回旧版本），拿版本号这种小 JSON 直连又快又准，
-    所以这里直连优先，只有直连不通才回落镜像。
+    严格按所选通道：国内加速只用镜像前缀（探测择优、失败在前缀间轮换），
+    代理 / 直连只用原始地址（代理通道由调用方经代理发出）。任何通道都不再夹带
+    直连兜底——选了国内加速或代理就绝不经直连下载。
     """
     cfg = cfg or settings()
     if fetch_channel(cfg) != "mirror":
         return [url]
-    mirrors = [mirror_url(p, url) for p in mirror_list(cfg)]
-    if not mirrors:
+    return [mirror_url(p, url) for p in mirror_list(cfg)]
+
+
+def api_urls(url, cfg=None):
+    """查询类 API 的候选地址：国内加速通道同样只走镜像前缀，不回落直连。
+
+    镜像会缓存响应，调用方会带随机参数强制回源（见 update_check）。
+    """
+    cfg = cfg or settings()
+    if fetch_channel(cfg) != "mirror":
         return [url]
-    return [url] + mirrors
+    return [mirror_url(p, url) for p in mirror_list(cfg)]
 
 
 def url_label(url, origin=None):
@@ -1152,6 +1149,20 @@ def url_label(url, origin=None):
         return urllib.parse.urlsplit(url).netloc or url
     except Exception:
         return url
+
+
+def src_label(url, origin, proxy):
+    """下载源展示名：原始 GitHub 地址按是否走代理标注，镜像地址显示前缀域名。"""
+    if origin and url == origin:
+        if proxy:
+            try:
+                clean, _ = split_proxy(proxy)
+                host = urllib.parse.urlsplit(clean or "").netloc
+            except Exception:
+                host = ""
+            return "代理 %s" % host if host else "代理"
+        return "直连"
+    return url_label(url, origin)
 
 
 # 下载源并发探测：下载前并发取每源前 256KB 测速，按连通性/速度排序。
@@ -1211,25 +1222,24 @@ def _probe_one(url, origin, headers, proxy):
 
 
 def probe_sources(origin, cfg, proxy, logf, headers=None):
-    """并发探测所有候选源，返回按优先级排序的 URL 列表。
+    """并发探测所有候选源，返回 (按优先级排序的 URL 列表, 速度表)。
 
-    顺序：首选（≥100KB/s，按速度降序）→ 备选（<100KB/s，按速度降序）→ 其余（探测失败但仍是
-    直连兜底的保留最后）。直连永远留在候选里兜底，即使探测失败也不剔除。
-    每个 URL 附带速度写进 _PROBE_SPEEDS 供下载阶段的停滞检测用（按 URL 索引）。
+    候选只来自 asset_urls()（严格按所选通道：国内加速=镜像前缀，代理/直连=原始地址），
+    不再夹带直连兜底。顺序：首选（≥100KB/s，按速度降序）→ 备选（<100KB/s，按速度降序）
+    → 探测失败的源（保留在最后，仍按原顺序尝试）。速度表直接返回给 download_asset 做
+    停滞检测，不写全局变量，避免并发下载互相覆盖。
     """
     urls = asset_urls(origin, cfg)
-    if len(urls) <= 1:
-        return urls
-    cache_key = "|".join(urls)
+    if not urls:
+        return [], {}
+    if len(urls) == 1:
+        return list(urls), {}
+    cache_key = "|".join(urls) + "#" + (proxy or "")
     now = time.monotonic()
     with _PROBE_CACHE_LOCK:
         cached = _PROBE_CACHE.get(cache_key)
         if cached and now - cached[0] < PROBE_CACHE_TTL:
-            ordered, speeds = cached[1], cached[2]
-            # 回填速度到全局，供下载阶段读取
-            _PROBE_SPEEDS.clear()
-            _PROBE_SPEEDS.update(speeds)
-            return ordered
+            return list(cached[1]), dict(cached[2])
 
     hdrs = dict(headers or {})
     results = {}
@@ -1245,11 +1255,8 @@ def probe_sources(origin, cfg, proxy, logf, headers=None):
     for u in urls:
         ok, speed, label, note = results.get(u, (False, 0.0, url_label(u, origin), "无结果"))
         if not ok:
-            # 直连（==origin）即使探测失败也保留，作为最后兜底
-            if u == origin:
-                dead.append((u, label, note))
-            else:
-                logf("探测淘汰 %s：%s" % (label, note))
+            logf("探测淘汰 %s：%s" % (label, note))
+            dead.append((u, label, note))
             continue
         if speed >= PROBE_GOOD_SPEED:
             good.append((speed, u, label))
@@ -1259,8 +1266,6 @@ def probe_sources(origin, cfg, proxy, logf, headers=None):
     good.sort(key=lambda x: -x[0])
     backup.sort(key=lambda x: -x[0])
     ordered = [x[1] for x in good] + [x[1] for x in backup] + [x[0] for x in dead]
-    if not ordered:
-        ordered = [origin]
 
     speeds = {}
     for speed, u, label in good + backup:
@@ -1273,17 +1278,11 @@ def probe_sources(origin, cfg, proxy, logf, headers=None):
     elif backup:
         logf("探测完成：无高速源，最快备选 %s（%s）" % (backup[0][2], human_size(backup[0][0]) + "/s"))
     else:
-        logf("探测完成：加速源均不可用，回落直连")
+        logf("探测完成：所有源均不可用，将按原顺序逐个尝试")
 
     with _PROBE_CACHE_LOCK:
         _PROBE_CACHE[cache_key] = (now, ordered, speeds)
-    _PROBE_SPEEDS.clear()
-    _PROBE_SPEEDS.update(speeds)
-    return ordered
-
-
-# 当前这一轮探测的速度表，download_asset 读它做停滞检测（URL → 字节/秒）
-_PROBE_SPEEDS = {}
+    return list(ordered), dict(speeds)
 
 
 def fetch_json(url, headers, proxy, timeout=30, logf=None):
@@ -1498,15 +1497,15 @@ def update_check(force=False):
     tok = (cfg.get("github_token") or "").strip()
     if tok:
         headers["Authorization"] = "Bearer %s" % tok
-    # 版本查询直连优先，镜像兜底；所有候选地址都带随机参数强制回源，
-    # 加速服务缓存 Release 列表时会挡住新版本，随机查询串让缓存键失效。
+    # 候选地址严格按所选通道：代理通道经 global_proxy，国内加速通道只走镜像前缀；
+    # 所有候选地址都带随机参数强制回源，加速服务缓存 Release 列表时会挡住新版本。
     proxy = (cfg.get("global_proxy") or "").strip() if fetch_channel(cfg) == "proxy" else ""
     urls = api_urls(UPDATE_API, cfg)
     stamp = str(int(time.time() * 1000))
     urls = [u + ("&" if "?" in u else "?") + "_cb=" + stamp for u in urls]
     headers["Cache-Control"] = "no-cache"
     headers["Pragma"] = "no-cache"
-    err = ""
+    err = "" if urls else "国内加速通道没有可用的加速前缀"
     data = None
     for u in urls:
         try:
@@ -1568,7 +1567,7 @@ def _download_update(urls, digest, cfg):
     proxy = (cfg.get("global_proxy") or "").strip() if fetch_channel(cfg) == "proxy" else ""
     last = ""
     for u in urls:
-        src = url_label(u, urls[-1] if len(urls) > 1 else None)
+        src = url_label(u)
         if proxy:
             src += "（代理）"
         try:
@@ -1618,8 +1617,12 @@ def update_apply():
                 return {"error": "该版本未提供可用的代码包或校验值"}
 
             cfg = settings()
-            # 按下载通道给候选地址：选了国内加速就镜像优先，和平时下产物一致
+            # 按下载通道给候选地址：国内加速只走镜像前缀，代理通道经代理，均不回落直连
             urls = asset_urls(info["download_url"], cfg)
+            if not urls:
+                msg = "国内加速通道没有可用的加速前缀，请在设置里填写"
+                update_progress(phase="error", message=msg)
+                return {"error": msg}
             raw = _download_update(urls, info["sha256"], cfg)
 
             update_progress(phase="verifying", message="正在校验并解压")
@@ -2309,30 +2312,47 @@ def download_asset(project, tag, asset, proxy, cfg, logf):
     logf("开始下载 %s (%s)" % (asset["name"], human_size(asset.get("size"))))
     headers = gh_headers(cfg.get("github_token"), {"Accept": "application/octet-stream"})
 
-    # 探测选源：并发测速后按「首选→备选→直连兜底」排序，替代静态 mirror 顺序
-    urls = probe_sources(asset["url"], cfg, proxy, logf, headers)
-    probe_speeds = dict(_PROBE_SPEEDS)  # 快照，避免探测缓存被别的下载改写
+    # 候选源严格按所选通道：国内加速=镜像前缀（探测择优），代理/直连=原始地址
+    urls, probe_speeds = probe_sources(asset["url"], cfg, proxy, logf, headers)
+    if not urls:
+        raise RuntimeError("国内加速通道没有可用的加速前缀，请在设置里填写")
+    multi = len(urls) > 1
     last_err = None
     for ui, url in enumerate(urls):
-        src = url_label(url, asset["url"])
-        if len(urls) > 1:
+        src = src_label(url, asset["url"], proxy)
+        if multi:
             logf("下载源：%s" % src)
         tries = 3 if ui == len(urls) - 1 else 2
         for attempt in range(tries):
             start_size = os.path.getsize(tmp) if os.path.exists(tmp) else 0
-            # 闸门状态：5 分钟硬上限 + 20 秒停滞窗口（按该源探测速度判活）
-            deadline = time.monotonic() + 300
-            stall_window = 20.0
+            # 单次尝试时限按剩余体积动态算（保底 5 分钟、上限 30 分钟），慢而稳的大文件不再被一刀切
+            remaining = max(0, to_int(asset.get("size"), 0) - start_size)
+            deadline = time.monotonic() + max(300.0, min(1800.0, remaining / float(64 * 1024)))
+            stall_window = 30.0
             stall_bytes = 0
             stall_t0 = time.monotonic()
-            base_speed = probe_speeds.get(url, 0.0) or PROBE_GOOD_SPEED
-            stall_floor = max(base_speed * 0.2, 8 * 1024)  # 探测速度的 20%，至少 8KB/s
+            # 停滞阈值：有探测速度按 20%，没有就固定 8KB/s 保底——慢但稳定的源不会被误杀
+            stall_floor = max(probe_speeds.get(url, 0.0) * 0.2, 8 * 1024)
             try:
                 h = dict(headers)
                 resume_at = start_size
                 if resume_at:
                     h["Range"] = "bytes=%d-" % resume_at
-                resp = http_open(url, h, proxy, timeout=60)
+                try:
+                    resp = http_open(url, h, proxy, timeout=60)
+                except Exception as he:
+                    # .part 其实已经下完整，续传时服务端会回 416：直接落盘收尾
+                    if getattr(he, "code", None) == 416 and start_size \
+                            and start_size == to_int(asset.get("size"), 0):
+                        os.replace(tmp, dest)
+                        try:
+                            os.chmod(dest, 0o644)
+                        except OSError:
+                            pass
+                        logf("下载完成 %s (%s)%s" % (asset["name"], human_size(start_size),
+                                                    "" if src == "直连" else "（经 %s）" % src))
+                        return dest, start_size, True
+                    raise
                 partial = getattr(resp, "status", 200) == 206
                 if not partial:
                     resume_at = 0
@@ -2347,15 +2367,15 @@ def download_asset(project, tag, asset, proxy, cfg, logf):
                         fh.write(chunk)
                         done += len(chunk)
                         now = time.monotonic()
-                        # 闸门二：5 分钟硬上限——到点没下完就抛异常走换源
+                        # 闸门二：单次尝试时限（按剩余体积动态放宽）
                         if now >= deadline:
-                            raise IOError("该源 5 分钟未下完，主动换源")
-                        # 闸门一：停滞检测——连续 20 秒进度低于探测速度的 20%
+                            raise IOError("单次尝试超时，未下完（已下 %s）" % human_size(done))
+                        # 闸门一：停滞检测——30 秒窗口内平均速度低于阈值才判慢
                         stall_bytes += len(chunk)
                         if now - stall_t0 >= stall_window:
                             rate = stall_bytes / (now - stall_t0)
                             if rate < stall_floor:
-                                raise IOError("该源 20 秒仅 %s/s（阈值 %s/s），主动换源" % (
+                                raise IOError("30 秒平均仅 %s/s（阈值 %s/s）" % (
                                     human_size(rate), human_size(stall_floor)))
                             stall_bytes = 0
                             stall_t0 = now
@@ -2384,12 +2404,15 @@ def download_asset(project, tag, asset, proxy, cfg, logf):
                 except OSError:
                     pass
                 if attempt < tries - 1:
-                    logf("下载失败重试 %d/%d（%s）：%s" % (attempt + 1, tries - 1, src, e), "warn")
+                    logf("下载中断，重试 %d/%d（%s）：%s" % (attempt + 1, tries - 1, src, e), "warn")
                     time.sleep(1.5 * (attempt + 1))
                 else:
-                    logf("该源放弃（%s）：%s" % (src, e), "warn")
+                    if multi:
+                        logf("该源放弃（%s）：%s" % (src, e), "warn")
+                    else:
+                        logf("连续 %d 次尝试未完成（%s）：%s" % (tries, src, e), "warn")
         if ui < len(urls) - 1:
-            logf("换个下载源再试：%s" % (url_label(urls[ui + 1], asset["url"])), "warn")
+            logf("换个下载源再试：%s" % src_label(urls[ui + 1], asset["url"], proxy), "warn")
     raise RuntimeError("下载失败：%s" % last_err)
 
 

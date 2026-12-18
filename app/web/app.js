@@ -1576,7 +1576,7 @@ function renderSettings() {
             <span class="chip act" data-mirror="https://ghproxy.net/">+ ghproxy.net</span>
             <span class="chip act" id="btnTestMirror">测试</span>
           </div>
-          <div class="desc">一行一个，「前缀 + 原始 URL」拼接。按顺序尝试，失败自动换下一个，最后回落直连；已下载的部分会断点续传。</div>
+          <div class="desc">一行一个，「前缀 + 原始 URL」拼接。下载前自动测速择优，失败自动换下一个，不再回落直连；已下载的部分会断点续传。</div>
         </div>
         <div class="field">
           <label>GitHub Token</label>
@@ -1791,8 +1791,8 @@ function renderSettings() {
   // 下载通道：直连 / 代理 / 国内加速 三选一，只显示对应的一组设置
   const CH_DESC = {
     direct: '不经过代理也不经过镜像，直接连 github.com。网络本身通畅时最省事。',
-    proxy: '检查和下载都走下面的代理，速度与稳定性取决于代理质量。',
-    mirror: '优先走国内镜像前缀（gh-proxy 一类），失败自动回落直连，不用配代理也能拉。',
+    proxy: '检查和下载都只走下面的代理，失败也不会改走直连。',
+    mirror: '只走国内镜像前缀（gh-proxy 一类），自动测速择优、失败在前缀间轮换，不再回落直连。',
   };
   let CH = (S.state.settings.fetch_channel || 'mirror');
   const syncChannel = () => {
@@ -1980,7 +1980,7 @@ async function testChannel(ch) {
 async function saveSettings() {
   const chBtn = $('#setChannel') ? $('#setChannel').querySelector('button.active') : null;
   const body = {
-    fetch_channel: chBtn ? chBtn.dataset.ch : 'mirror',
+    fetch_channel: chBtn ? chBtn.dataset.ch : (S.state.settings.fetch_channel || 'mirror'),
     global_proxy: $('#setProxy').value,
     poll_interval_hours: $('#setPoll').value,
     cleanup_interval_hours: $('#setClean').value,
